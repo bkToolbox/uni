@@ -1,11 +1,10 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -173,7 +172,7 @@ func selectStartupSchedule(packages []string, weights map[string]float64, r8Modu
 }
 
 func constrainStartupForGraph(schedule startupSchedule, earlyKernel string, singleGraph bool) startupSchedule {
-	if !singleGraph {
+	if !singleGraph && earlyKernel == "" {
 		return schedule
 	}
 	result := startupSchedule{}
@@ -321,10 +320,16 @@ func formatBuildOutput(state State) string {
 	return "uni: output=" + state.ProductOut
 }
 
-func printBuildComplete(started time.Time, summary buildSummary, state State) {
+func printBuildComplete(started time.Time, summary buildSummary, state State, packagePaths []string) {
 	fmt.Println()
 	fmt.Println(formatBuildSummary(summary))
-	fmt.Println(formatBuildOutput(state))
+	if len(packagePaths) > 0 {
+		for _, packagePath := range packagePaths {
+			fmt.Println("uni: package=" + packagePath)
+		}
+	} else {
+		fmt.Println(formatBuildOutput(state))
+	}
 	fmt.Printf("\033[0;32m%s\033[0m\n", formatBuildComplete(time.Since(started)))
 }
 
@@ -342,6 +347,10 @@ func Run(ctx context.Context, options Options) error {
 		}
 		fmt.Printf("uni: signing keys initialized: %s\n", keysDir)
 		return nil
+	}
+	options, err = applyVendorPrivateKeySigningPolicy(top, options)
+	if err != nil {
+		return err
 	}
 	if options.SignKeys != "" {
 		if _, err := validateSigningKeysDirectory(options.SignKeys); err != nil {
@@ -415,7 +424,10 @@ func Run(ctx context.Context, options Options) error {
 		fmt.Printf("uni: signing check passed: %s\n", result.SignedOTA)
 		return nil
 	}
+	stepStarted := time.Now()
+	fmt.Println("uni: startup: checking for leftover build processes")
 	startupCleanup := terminateResidualBuildProcesses(outDir)
+	fmt.Printf("uni: startup: process check finished in %s\n", time.Since(stepStarted).Round(time.Millisecond))
 	report.event("process_cleanup when=start found=%d term_sent=%d kill_sent=%d remaining=%d",
 		startupCleanup.Found, startupCleanup.TermSent, startupCleanup.KillSent, startupCleanup.Remaining)
 	if startupCleanup.Remaining > 0 {
@@ -438,10 +450,13 @@ func Run(ctx context.Context, options Options) error {
 
 	stateDir := filepath.Join(outDir, "uni", product)
 	statePath := filepath.Join(stateDir, "state.json")
+	stepStarted = time.Now()
+	fmt.Println("uni: startup: preparing build executor and environment")
 	runner, err := newCommandRunner(ctx, top, options.KeyValues)
 	if err != nil {
 		return err
 	}
+	fmt.Printf("uni: startup: executor preparation finished in %s\n", time.Since(stepStarted).Round(time.Millisecond))
 	defer func() {
 		cleanup := terminateResidualBuildProcesses(outDir)
 		report.event("process_cleanup when=finish found=%d term_sent=%d kill_sent=%d remaining=%d",
@@ -453,10 +468,7 @@ func Run(ctx context.Context, options Options) error {
 	}
 	snapshot := memorySnapshotOrWarning(report, "initial-memory")
 	autoLocalNinja := preferLocalNinja(runner.requestedNinja, snapshot)
-	runner.forceLocalNinja = options.FullBuild || autoLocalNinja
-	if options.FullBuild {
-		runner.kernelJobs = nestedKernelJobs(options.MaxJobs)
-	}
+	runner.forceLocalNinja = autoLocalNinja
 	for _, name := range []string{
 		"NINJA_HIGHMEM_NUM_JOBS", "NINJA_UNI_R8_NUM_JOBS", "NINJA_UNI_RUST_NUM_JOBS",
 		"NINJA_UNI_JAVA_NUM_JOBS", "NINJA_UNI_KOTLIN_NUM_JOBS",
@@ -479,36 +491,45 @@ func Run(ctx context.Context, options Options) error {
 		fmt.Printf("uni: assume existing unlogged outputs; rebuild API validation outputs\n")
 	}
 	report.event("recovery trust_output=%t assume_existing=%t", options.TrustOutput, options.AssumeExisting)
+	stepStarted = time.Now()
+	fmt.Println("uni: startup: checking Ninja recovery state")
 	if err := prepareNinjaState(outDir, options.TrustOutput); err != nil {
 		return fmt.Errorf("prepare Ninja recovery state: %w", err)
 	}
+	fmt.Printf("uni: startup: Ninja recovery check finished in %s\n", time.Since(stepStarted).Round(time.Millisecond))
 	report.event("resources cgroup=%t ccache=%t compiler_check_auto=%t depend_mode_auto=%t fileclone_auto=%t ccache_max_size_auto=%q",
 		runner.useCgroup, runner.useCcache,
 		runner.autoCcacheCompilerCheck, runner.autoCcacheDepend,
 		runner.autoCcacheFileClone, runner.autoCcacheMaxSize)
-	singleExecutor := executorLabel(runner.requestedNinja)
+	buildExecutor := executorLabel(runner.requestedNinja)
 	if runner.forceLocalNinja {
-		singleExecutor = runner.phasedNinja
+		buildExecutor = runner.phasedNinja
 	}
-	report.event("executor requested=%s single=%s segmented=%s auto_memory=%t",
-		executorLabel(runner.requestedNinja), singleExecutor, runner.phasedNinja, autoLocalNinja)
-	if runner.kernelJobs > 0 {
-		report.event("kernel nested_jobs=%d global_jobs=%d", runner.kernelJobs, MaximumJobs(options.MaxJobs))
-	}
+	report.event("executor requested=%s build=%s auto_local=%t",
+		executorLabel(runner.requestedNinja), buildExecutor, autoLocalNinja)
 	jobs := MaximumJobs(options.MaxJobs)
-	batchSize := options.BatchSize
 
 	release := os.Getenv("TARGET_RELEASE")
 	variant := os.Getenv("TARGET_BUILD_VARIANT")
 	var state State
 	var reused bool
+	stepStarted = time.Now()
 	if options.ForceReuse {
+		fmt.Println("uni: startup: forcing reuse of the prepared graph")
 		state, reused, err = ForceReuseState(statePath, top, outDir, product, release, variant, options)
 	} else {
-		state, reused, err = ReuseState(statePath, top, outDir, product, release, variant, options)
+		// Always enter Soong prepare so its bootstrap, environment, and glob
+		// checks can decide whether graph analysis is actually needed. Reusing
+		// this graph directly would bypass those checks.
+		reused = false
 	}
 	if err != nil {
 		return fmt.Errorf("reuse prepared graph: %w", err)
+	}
+	if options.ForceReuse {
+		fmt.Printf("uni: startup: forced graph reuse check finished in %s (reused=%t)\n", time.Since(stepStarted).Round(time.Millisecond), reused)
+	} else {
+		fmt.Println("uni: startup: Soong will validate the prepared graph")
 	}
 	graphArgs := prepareArgs(options, jobs)
 	if reused {
@@ -522,10 +543,6 @@ func Run(ctx context.Context, options Options) error {
 		state, err = LoadState(statePath)
 		if err != nil {
 			return fmt.Errorf("load prepared graph: %w", err)
-		}
-		state, err = RecordSourceFingerprint(statePath, top, outDir, state)
-		if err != nil {
-			return fmt.Errorf("record source graph: %w", err)
 		}
 		if err := state.Validate(top, outDir, product); err != nil {
 			return fmt.Errorf("invalid prepared graph: %w", err)
@@ -542,48 +559,68 @@ func Run(ctx context.Context, options Options) error {
 		if err == nil {
 			report.event("build result=success phases=%d min_mem_available=%s swap_out=%s",
 				summary.phases, formatBytes(summary.minimumAvailable), formatBytes(int64(summary.swapOutBytes)))
-			printBuildComplete(started, summary, state)
+			if options.Install {
+				if installErr := installTargetAPK(ctx, top, state, options.Targets[0], options.InstallTarget); installErr != nil {
+					report.event("install result=failed target=%q error=%q", options.Targets[0], installErr)
+					return fmt.Errorf("build succeeded but installing %s failed: %w", options.Targets[0], installErr)
+				}
+				report.event("install result=success target=%q", options.Targets[0])
+			}
+			printBuildComplete(started, summary, state, nil)
 		}
 		return err
 	}
 
-	packages := StableShuffle(ProductTargets(state), state.TargetProduct)
-	longWeights, historySource := historyWeights(top, state, runner)
-	packages = InterleaveLongTargets(packages, longWeights)
-	report.event("history schedule=%q", historySource)
-	snapshot = memorySnapshotOrWarning(report, "schedule-memory")
-	batchSize = scheduledBatchSize(options, len(packages), snapshot)
-	singleGraph := useSingleGraph(packages, batchSize)
-	r8Started := time.Now()
-	r8Modules, r8Source, err := LoadR8ModulesForModeContext(ctx, state, filepath.Join(stateDir, "r8_modules.json"), r8Mode)
-	report.analysis("r8", r8Source, len(r8Modules), r8Started, err, outDir)
-	if err != nil {
-		return fmt.Errorf("inspect R8 modules: %w", err)
-	}
-	packages = InterleaveR8Targets(packages, r8Modules)
-	r8PerBatch := scheduledR8Limit(packages, r8Modules, batchSize)
-	earlyKernel, kernelPriority, err := EarlyKernelTargets(state.KatiBuildNinja)
-	if err != nil {
-		return fmt.Errorf("inspect kernel target: %w", err)
-	}
-	startup := selectStartupSchedule(packages, longWeights, r8Modules, earlyKernel, jobs)
-	// A single full graph already lets Ninja schedule all package work globally.
-	// Priming R8/Kotlin beside the nested kernel build caused heavy swap without
-	// shortening the final graph, so keep the proven exclusive-kernel fast path.
-	startup = constrainStartupForGraph(startup, earlyKernel, singleGraph)
-	startupJobs := startupPhaseJobs(jobs, runner.kernelJobs, earlyKernel != "")
-	runner.sisoPriorityTargets = nil
-	if kernelPriority != "" {
-		runner.sisoPriorityTargets = []string{kernelPriority}
-	}
-	report.event("schedule packages=%d r8=%d r8_per_batch=%d batch=%d jobs=%d early_kernel=%s kernel_priority=%s single_graph=%t startup_jobs=%d startup_packages=%d startup_history=%d startup_r8=%d startup_non_r8=%d startup_targets=%q",
-		len(packages), R8TargetCount(packages, r8Modules), r8PerBatch, batchSize, jobs, earlyKernel, kernelPriority, singleGraph,
-		startupJobs, startup.packageCount, startup.historyCount, startup.r8Count, startup.nonR8Count, startup.targets)
-	for _, target := range startup.targets {
-		if duration := longWeights[target]; duration > 0 {
-			_, isR8 := r8Modules[target]
-			report.event("startup_history target=%q duration_ms=%.0f r8=%t", target, duration, isR8)
+	var packages []string
+	var r8Modules map[string]struct{}
+	var startup startupSchedule
+	var earlyKernel string
+	var batchSize, r8PerBatch, startupJobs int
+	var singleGraph bool
+	loadSchedule := func(label string) error {
+		scheduleSnapshot := memorySnapshotOrWarning(report, label+"-memory")
+		packages = StableShuffle(ProductTargets(state), state.TargetProduct)
+		weights, historySource := historyWeights(top, state, runner)
+		packages = InterleaveLongTargets(packages, weights)
+
+		r8Started := time.Now()
+		var r8Source string
+		var r8Err error
+		r8Modules, r8Source, r8Err = LoadR8ModulesForModeContext(ctx, state,
+			filepath.Join(stateDir, "r8_modules.json"), r8Mode)
+		report.analysis(label+"-r8", r8Source, len(r8Modules), r8Started, r8Err, outDir)
+		if r8Err != nil {
+			return fmt.Errorf("index R8 modules: %w", r8Err)
 		}
+		packages = InterleaveR8Targets(packages, r8Modules)
+		batchSize = scheduledBatchSize(options, len(packages), scheduleSnapshot)
+		singleGraph = useSingleGraph(packages, batchSize)
+		r8PerBatch = scheduledR8Limit(packages, r8Modules, batchSize)
+
+		var kernelPriority string
+		earlyKernel, kernelPriority, err = EarlyKernelTargets(state.KatiBuildNinja)
+		if err != nil {
+			return fmt.Errorf("inspect early kernel target: %w", err)
+		}
+		runner.kernelJobs = 0
+		if earlyKernel != "" {
+			runner.kernelJobs = nestedKernelJobs(jobs)
+		}
+		startup = selectStartupSchedule(packages, weights, r8Modules, earlyKernel, jobs)
+		startup = constrainStartupForGraph(startup, earlyKernel, singleGraph)
+		startupJobs = startupPhaseJobs(jobs, runner.kernelJobs, earlyKernel != "" && startup.packageCount > 0)
+		runner.sisoPriorityTargets = nil
+		if singleGraph && kernelPriority != "" {
+			runner.sisoPriorityTargets = []string{kernelPriority}
+		}
+		report.event("schedule label=%s packages=%d r8=%d r8_per_batch=%d batch=%d jobs=%d early_kernel=%q kernel_priority=%q single_graph=%t startup_jobs=%d startup_packages=%d startup_history=%d startup_r8=%d startup_non_r8=%d history_source=%q",
+			label, len(packages), R8TargetCount(packages, r8Modules), r8PerBatch, batchSize, jobs,
+			earlyKernel, kernelPriority, singleGraph, startupJobs, startup.packageCount,
+			startup.historyCount, startup.r8Count, startup.nonR8Count, historySource)
+		return nil
+	}
+	if err := loadSchedule("initial"); err != nil {
+		return err
 	}
 	if options.Plan {
 		printPlan(state, packages, startup, R8TargetCount(packages, r8Modules), batchSize, startupJobs, jobs, earlyKernel)
@@ -591,72 +628,48 @@ func Run(ctx context.Context, options Options) error {
 	}
 
 	completed := make(map[string]struct{}, len(packages))
+	startupPending := len(startup.targets) > 0
 	ninjaStarted := false
 	finalRan := false
 	refreshes := 0
 	segmentNumber := 0
-	startupPending := len(startup.targets) > 0
-	for {
-		if err := state.Validate(top, outDir, product); err != nil {
+	for !finalRan {
+		if validateErr := state.Validate(top, outDir, product); validateErr != nil {
 			if refreshes >= 1 {
-				return fmt.Errorf("build graph changed repeatedly: %w", err)
+				return fmt.Errorf("build graph changed repeatedly: %w", validateErr)
 			}
-			fmt.Printf("uni: graph changed; prepare again\n")
+			fmt.Printf("uni: build graph changed; preparing it again\n")
 			if _, runErr := runner.runReported(ctx, report, &summary, "graph-analysis-refresh", "--uni-prepare-mode", "prepare", statePath, graphArgs, jobs); runErr != nil {
 				return runErr
 			}
 			state, err = LoadState(statePath)
 			if err != nil {
+				return fmt.Errorf("load refreshed graph: %w", err)
+			}
+			if err := loadSchedule("refresh"); err != nil {
 				return err
 			}
-			packages = StableShuffle(ProductTargets(state), state.TargetProduct)
-			longWeights, historySource = historyWeights(top, state, runner)
-			packages = InterleaveLongTargets(packages, longWeights)
-			report.event("history_refresh schedule=%q", historySource)
-			earlyKernel, kernelPriority, err = EarlyKernelTargets(state.KatiBuildNinja)
-			if err != nil {
-				return err
-			}
-			runner.sisoPriorityTargets = nil
-			if kernelPriority != "" {
-				runner.sisoPriorityTargets = []string{kernelPriority}
-			}
-			r8Started = time.Now()
-			r8Modules, r8Source, err = LoadR8ModulesForModeContext(ctx, state, filepath.Join(stateDir, "r8_modules.json"), r8Mode)
-			report.analysis("r8-refresh", r8Source, len(r8Modules), r8Started, err, outDir)
-			if err != nil {
-				return err
-			}
-			packages = InterleaveR8Targets(packages, r8Modules)
-			snapshot = memorySnapshotOrWarning(report, "refresh-memory")
-			batchSize = scheduledBatchSize(options, len(packages), snapshot)
-			singleGraph = useSingleGraph(packages, batchSize)
-			r8PerBatch = scheduledR8Limit(packages, r8Modules, batchSize)
-			startup = selectStartupSchedule(packages, longWeights, r8Modules, earlyKernel, jobs)
 			completed = make(map[string]struct{}, len(packages))
 			startupPending = len(startup.targets) > 0
-			finalRan = false
 			refreshes++
 			continue
 		}
+
 		if startupPending {
 			phase := "first"
 			name := "startup"
-			phaseJobs := startupPhaseJobs(jobs, runner.kernelJobs, earlyKernel != "")
-			kernelOnly := earlyKernel != "" && startup.packageCount == 0 && len(startup.targets) == 1
-			if kernelOnly {
-				name = "kernel"
-				phaseJobs = jobs
-			}
 			if ninjaStarted {
 				phase = "middle"
-				if kernelOnly {
-					name = "kernel-refresh"
-				} else {
-					name = "startup-refresh"
-				}
+				name = "startup-refresh"
 			}
+			kernelOnly := earlyKernel != "" && startup.packageCount == 0 && len(startup.targets) == 1
+			phaseJobs := startupJobs
 			if kernelOnly {
+				name = "kernel"
+				if ninjaStarted {
+					name = "kernel-refresh"
+				}
+				phaseJobs = jobs
 				fmt.Printf("uni: exclusive kernel phase (%s), -j%d\n", earlyKernel, phaseJobs)
 			} else {
 				fmt.Printf("uni: startup phase, %d target(s), history=%d R8=%d non-R8=%d, -j%d\n",
@@ -673,99 +686,95 @@ func Run(ctx context.Context, options Options) error {
 					completed[target] = struct{}{}
 				}
 			}
-		}
-		if singleGraph {
-			break
+			continue
 		}
 
 		remaining := removeCompleted(append([]string(nil), packages...), completed)
-		if len(remaining) == 0 {
-			break
+		if !singleGraph && len(remaining) > 0 {
+			batch := takeBatchWithR8Limit(remaining, batchSize, r8Modules, r8PerBatch)
+			lastSegment := len(batch) == len(remaining)
+			phase := "middle"
+			name := fmt.Sprintf("segment-%d", segmentNumber+1)
+			if !ninjaStarted {
+				phase = "first"
+			}
+			targets := batch
+			dist := false
+			if lastSegment {
+				phase = "final"
+				name = "final"
+				targets = append(targets, finalNinjaTargets(state, options, "")...)
+				dist = state.Dist
+			}
+			segmentNumber++
+			fmt.Printf("uni: segment %d, %d package target(s), %d remaining, R8=%d, -j%d\n",
+				segmentNumber, len(batch), len(remaining)-len(batch), R8TargetCount(batch, r8Modules), jobs)
+			if _, runErr := runner.runReported(ctx, report, &summary, name, "--uni-ninja-mode", phase, statePath,
+				phaseArgs(options, targets, jobs, dist), jobs); runErr != nil {
+				return runErr
+			}
+			ninjaStarted = true
+			for _, target := range batch {
+				completed[target] = struct{}{}
+			}
+			if lastSegment {
+				finalRan = true
+			}
+			continue
 		}
-		r8PerBatch = scheduledR8Limit(remaining, r8Modules, batchSize)
-		batch := takeBatchWithR8Limit(remaining, batchSize, r8Modules, r8PerBatch)
-		count := len(batch)
-		phase := "middle"
-		if !ninjaStarted {
-			phase = "first"
-		}
-		segmentNumber++
-		remainingAfter := len(remaining) - count
-		name := fmt.Sprintf("segment-%d", segmentNumber)
-		targets := append([]string(nil), batch...)
-		dist := false
-		if !ninjaStarted && earlyKernel != "" {
-			targets = append(targets, earlyKernel)
-		}
-		if remainingAfter == 0 {
-			name = "final"
-			phase = "final"
-			finalTargets := finalNinjaTargets(state, options, "")
-			targets = append(targets, finalTargets...)
-			dist = state.Dist
-			fmt.Printf("uni: final segment, %d package target(s), -j%d\n", len(batch), jobs)
-		} else {
-			fmt.Printf("uni: segment %d, %d target(s), %d remaining, -j%d\n",
-				segmentNumber, len(batch), remainingAfter, jobs)
-		}
-		_, err := runner.runReported(ctx, report, &summary, name, "--uni-ninja-mode", phase, statePath,
-			phaseArgs(options, targets, jobs, dist), jobs)
-		if err != nil {
-			return err
-		}
-		ninjaStarted = true
-		finalRan = remainingAfter == 0
-		for _, target := range batch {
-			completed[target] = struct{}{}
-		}
-		if finalRan {
-			break
-		}
-	}
 
-	if !finalRan {
-		if err := state.Validate(top, outDir, product); err != nil {
-			return fmt.Errorf("build graph changed before final phase: %w", err)
-		}
 		finalKernel := earlyKernel
 		if ninjaStarted {
 			finalKernel = ""
 		}
 		finalTargets := finalNinjaTargets(state, options, finalKernel)
-		finalPhase := "final"
-		if !ninjaStarted {
-			finalPhase = "only"
+		finalPhase := "only"
+		if ninjaStarted {
+			finalPhase = "final"
 		}
-		fmt.Printf("uni: final phase, %d target(s), -j%d\n", len(finalTargets), jobs)
-		_, err = runner.runReported(ctx, report, &summary, "final", "--uni-ninja-mode", finalPhase, statePath,
-			phaseArgs(options, finalTargets, jobs, state.Dist), jobs)
-		if errors.Is(err, context.Canceled) {
-			return context.Canceled
+		fmt.Printf("uni: final graph, %d target(s), -j%d\n", len(finalTargets), jobs)
+		if _, runErr := runner.runReported(ctx, report, &summary, "final", "--uni-ninja-mode", finalPhase, statePath,
+			phaseArgs(options, finalTargets, jobs, state.Dist), jobs); runErr != nil {
+			return runErr
 		}
+		finalRan = true
 	}
+	err = nil
 	if err == nil {
+		var signedOTA, signedFastboot, checksum string
+		if historyErr := recordBuildHistory(top, state, runner, summary); historyErr != nil {
+			fmt.Fprintf(os.Stderr, "uni: build history warning: %v\n", historyErr)
+			report.event("history result=warning error=%q", historyErr)
+		} else {
+			report.event("history result=updated")
+		}
 		if options.SignKeys != "" {
 			result, signingErr := runSigning(ctx, top, outDir, state, options)
 			if signingErr != nil {
 				return fmt.Errorf("sign build: %w", signingErr)
 			}
-			report.event("signing check=false source=%s target_files=%s ota=%s checksum=%s", result.SourceTargetFiles, result.SignedTargetFiles, result.SignedOTA, result.Checksum)
-			fmt.Printf("uni: signed package=%s\n", result.SignedOTA)
-			fmt.Printf("uni: checksum=%s\n", result.Checksum)
+			report.event("signing check=false source=%s target_files=%s ota=%s fastboot=%s checksum=%s", result.SourceTargetFiles, result.SignedTargetFiles, result.SignedOTA, result.SignedFastboot, result.Checksum)
+			signedOTA, signedFastboot, checksum = result.SignedOTA, result.SignedFastboot, result.Checksum
+			if options.PackageMode == "" {
+				fmt.Printf("uni: signed package=%s\n", signedOTA)
+				fmt.Printf("uni: checksum=%s\n", checksum)
+			}
 		}
-		if state.TaskMetadata == "" {
-			report.event("history_write result=skipped reason=task-metadata-disabled")
-		} else {
-			if historyErr := recordBuildHistory(top, state, runner, summary); historyErr != nil {
-				fmt.Fprintf(os.Stderr, "uni: history warning: %v\n", historyErr)
-				report.event("history_write error=%q", historyErr)
-			} else {
-				report.event("history_write result=ok path=%s", historyPath(top, state.TargetProduct))
+		published, publishErr := publishReleasePackages(state, options, signedOTA, signedFastboot, checksum)
+		if publishErr != nil {
+			return fmt.Errorf("publish release package: %w", publishErr)
+		}
+		packagePaths := make([]string, 0, len(published))
+		for _, packageOutput := range published {
+			packagePaths = append(packagePaths, packageOutput.path)
+			report.event("package mode=%s path=%s checksum=%s", options.PackageMode, packageOutput.path, packageOutput.checksum)
+			if packageOutput.checksum != "" {
+				fmt.Printf("uni: checksum=%s\n", packageOutput.checksum)
 			}
 		}
 		report.event("build result=success phases=%d min_mem_available=%s swap_out=%s",
 			summary.phases, formatBytes(summary.minimumAvailable), formatBytes(int64(summary.swapOutBytes)))
-		printBuildComplete(started, summary, state)
+		printBuildComplete(started, summary, state, packagePaths)
 	}
 	return err
 }
