@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -52,6 +53,10 @@ func phasedNinjaExecutor(requested string) string {
 		return "ninja"
 	}
 	return requested
+}
+
+func defaultNinjaExecutor(requested string) string {
+	return strings.TrimSpace(requested)
 }
 
 func preferLocalNinja(requested string, snapshot MemorySnapshot) bool {
@@ -144,13 +149,15 @@ func rustCodegenUnitsForPool(environment []string) int {
 }
 
 func newCommandRunner(ctx context.Context, top string, keyValues []string) (*commandRunner, error) {
+	baseEnv := overrideEnvironment(os.Environ(), keyValues...)
+	requestedNinja, _ := environmentValue(baseEnv, "SOONG_NINJA")
+	requestedNinja = defaultNinjaExecutor(requestedNinja)
 	runner := &commandRunner{
 		top:            top,
-		requestedNinja: os.Getenv("SOONG_NINJA"),
-		baseEnv:        os.Environ(),
+		requestedNinja: requestedNinja,
+		baseEnv:        baseEnv,
 		soongUIPath:    filepath.Join(top, "build", "soong", "soong_ui.bash"),
 	}
-	runner.baseEnv = overrideEnvironment(runner.baseEnv, keyValues...)
 	runner.phasedNinja = phasedNinjaExecutor(runner.requestedNinja)
 	outDir, err := outputDirectory(top)
 	if err != nil {
@@ -212,10 +219,10 @@ func newCommandRunner(ctx context.Context, top string, keyValues []string) (*com
 }
 
 func (runner *commandRunner) runReported(ctx context.Context, report *debugReport, summary *buildSummary, name, mode, phase, statePath string, args []string, maxJobs int) (SegmentSample, error) {
-	return runner.runReportedAttempt(ctx, report, summary, name, mode, phase, statePath, args, maxJobs, 0)
+	return runner.runReportedAttempt(ctx, report, summary, name, mode, phase, statePath, args, maxJobs, 0, true)
 }
 
-func (runner *commandRunner) runReportedAttempt(ctx context.Context, report *debugReport, summary *buildSummary, name, mode, phase, statePath string, args []string, maxJobs, memoryRetries int) (SegmentSample, error) {
+func (runner *commandRunner) runReportedAttempt(ctx context.Context, report *debugReport, summary *buildSummary, name, mode, phase, statePath string, args []string, maxJobs, memoryRetries int, managed bool) (SegmentSample, error) {
 	tui := compactTUIFromContext(ctx)
 	if tui != nil {
 		tui.phaseStarted(name, maxJobs)
@@ -234,7 +241,7 @@ func (runner *commandRunner) runReportedAttempt(ctx context.Context, report *deb
 	if tui != nil {
 		liveTelemetrySink = tui.updateTelemetry
 	}
-	sample, err := runner.runWithTelemetry(ctx, mode, phase, statePath, args, maxJobs, memoryRetries, telemetrySink, liveTelemetrySink)
+	sample, err := runner.runWithTelemetry(ctx, mode, phase, statePath, args, maxJobs, memoryRetries, managed, report, telemetrySink, liveTelemetrySink)
 	sample.Phase = name
 	sample.Duration = time.Since(started)
 	summary.add(sample)
@@ -249,25 +256,27 @@ func (runner *commandRunner) runReportedAttempt(ctx context.Context, report *deb
 	if tui != nil {
 		tui.phaseFinished(name, err)
 	}
-	if jobs, retry := memoryRetryJobs(err, ctx.Err(), maxJobs, memoryRetries); retry {
-		nextRetry := memoryRetries + 1
-		fmt.Printf("uni: sustained memory pressure; waiting before -j%d retry %d/2\n", jobs, nextRetry)
-		if report != nil {
-			report.event("memory_recovery_wait retry=%d jobs=%d timeout=%s", nextRetry, jobs, memoryRecoveryTimeout)
-		}
-		waited, recovered := waitForMemoryRecovery(ctx, memoryRecoveryTimeout)
-		if report != nil {
-			report.event("memory_recovery_wait_end retry=%d jobs=%d elapsed=%s recovered=%t", nextRetry, jobs, waited.Round(time.Millisecond), recovered)
-		}
-		if !recovered {
-			if ctx.Err() != nil {
-				return sample, ctx.Err()
+	if managed || mode == "--uni-ninja-mode" {
+		if jobs, retry := memoryRetryJobs(err, ctx.Err(), maxJobs); retry {
+			nextRetry := memoryRetries + 1
+			fmt.Printf("uni: sustained memory pressure; waiting before -j%d retry %d\n", jobs, nextRetry)
+			if report != nil {
+				report.event("memory_recovery_wait retry=%d jobs=%d timeout=%s", nextRetry, jobs, memoryRecoveryTimeout)
 			}
-			return sample, fmt.Errorf("%w: pressure remained high for %s", errMemoryPressure, waited.Round(time.Second))
+			waited, recovered := waitForMemoryRecovery(ctx, memoryRecoveryTimeout)
+			if report != nil {
+				report.event("memory_recovery_wait_end retry=%d jobs=%d elapsed=%s recovered=%t", nextRetry, jobs, waited.Round(time.Millisecond), recovered)
+			}
+			if !recovered {
+				if ctx.Err() != nil {
+					return sample, ctx.Err()
+				}
+				return sample, fmt.Errorf("%w: pressure remained high for %s", errMemoryPressure, waited.Round(time.Second))
+			}
+			fmt.Printf("uni: memory pressure recovered after %s; resuming completed outputs\n", waited.Round(time.Second))
+			return runner.runReportedAttempt(ctx, report, summary, name, mode, phase, statePath,
+				replaceParallelArgs(args, jobs), jobs, nextRetry, managed)
 		}
-		fmt.Printf("uni: memory pressure recovered after %s; resuming completed outputs\n", waited.Round(time.Second))
-		return runner.runReportedAttempt(ctx, report, summary, name, mode, phase, statePath,
-			replaceParallelArgs(args, jobs), jobs, nextRetry)
 	}
 	return sample, err
 }
@@ -301,10 +310,11 @@ func soongModulePathsReady(outDir string) bool {
 }
 
 func (runner *commandRunner) run(ctx context.Context, mode, phase, statePath string, args []string, maxJobs int) (SegmentSample, error) {
-	return runner.runWithTelemetry(ctx, mode, phase, statePath, args, maxJobs, 0, nil, nil)
+	return runner.runWithTelemetry(ctx, mode, phase, statePath, args, maxJobs, 0, true, nil, nil, nil)
 }
 
-func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, statePath string, args []string, maxJobs, memoryRetries int, telemetrySink, liveTelemetrySink func(TelemetrySample)) (SegmentSample, error) {
+func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, statePath string, args []string, maxJobs, memoryRetries int, managed bool, report *debugReport, telemetrySink, liveTelemetrySink func(TelemetrySample)) (SegmentSample, error) {
+	tui := compactTUIFromContext(ctx)
 	snapshot, err := ReadMemorySnapshot()
 	var telemetryWarnings []string
 	if err != nil {
@@ -342,11 +352,13 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 		"UNI_R8_MODULES_FILE=" + filepath.Join(filepath.Dir(statePath), "soong_r8_modules.txt"),
 		"UNI_NINJA_PHASE=" + phase,
 	}
-	// soong_ui only skips its source finder when the product and module lists
-	// already exist. A missing out/.module_paths makes kati unable to see products.
-	if soongModulePathsReady(runner.outDir) {
-		overrides = append(overrides, "_SOONG_INTERNAL_NO_FINDER=true")
+	if sock := tui.statusSocketPath(); sock != "" {
+		overrides = append(overrides, uniStatusSocketEnv+"="+sock)
 	}
+	// Graph preparation must refresh module lists after source changes. Only
+	// execution against an already prepared graph can reuse those lists.
+	skipFinder := mode == "--uni-ninja-mode" && soongModulePathsReady(runner.outDir)
+	overrides = append(overrides, "_SOONG_INTERNAL_NO_FINDER="+strconv.FormatBool(skipFinder))
 	analysisMemoryLimit := int64(0)
 	analysisGCPercent := 0
 	if mode == "--uni-prepare-mode" {
@@ -367,13 +379,17 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 		fmt.Printf("uni: Android.bp analysis memory limit %s, GOGC=%d\n",
 			formatBytes(analysisMemoryLimit), analysisGCPercent)
 	}
-	if forcePhasedNinja(mode, phase, runner.assumeExistingNinja, runner.forceLocalNinja) {
+	forceNinja := managed && forcePhasedNinja(mode, phase, runner.assumeExistingNinja, runner.forceLocalNinja)
+	if !managed && mode == "--uni-ninja-mode" && runner.forceLocalNinja {
+		forceNinja = true
+	}
+	if forceNinja {
 		overrides = append(overrides, "SOONG_NINJA="+runner.phasedNinja)
 		if runner.phasedNinja == "ninja" {
 			overrides = append(overrides, "NO_ABFS=true")
 		}
 	}
-	if mode == "--uni-ninja-mode" {
+	if managed && mode == "--uni-ninja-mode" {
 		if runner.kernelJobs > 0 {
 			if _, set := environmentValue(runner.baseEnv, "UNI_KERNEL_JOBS"); !set {
 				overrides = append(overrides, "UNI_KERNEL_JOBS="+strconv.Itoa(runner.kernelJobs))
@@ -398,33 +414,98 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 				"UNI_ASSUME_EXISTING=true")
 		}
 	}
+	var admissionControl parallelismControl
+	admissionCeiling := maxJobs
+	if mode == "--uni-ninja-mode" &&
+		(forceNinja || !strings.EqualFold(runner.requestedNinja, "siso")) {
+		executor := runner.requestedNinja
+		if forceNinja {
+			executor = runner.phasedNinja
+		}
+		if configured, _ := environmentValue(runner.baseEnv, "UNI_NINJA_BIN"); configured != "" {
+			executor = configured
+		}
+		if runner.assumeExistingNinja != "" {
+			executor = runner.assumeExistingNinja
+		}
+		binary, resolveErr := resolveExecutorPath(executor, runner.top)
+		if resolveErr == nil {
+			ceiling := maxJobs
+			fileControl, controlErr := prepareNinjaParallelismFile(binary, maxJobs, ceiling)
+			if controlErr != nil {
+				return SegmentSample{}, fmt.Errorf("prepare runtime parallelism: %w", controlErr)
+			}
+			if fileControl == nil && executor == "ninja" {
+				// The stock prebuilt lacks live admission. Use the same cached
+				// compatibility executor without enabling assumeexisting mode.
+				binary, controlErr = ensureAssumeExistingNinja(runner.top, runner.outDir)
+				if controlErr != nil {
+					return SegmentSample{}, controlErr
+				}
+				fileControl, controlErr = prepareNinjaParallelismFile(binary, maxJobs, ceiling)
+				if controlErr != nil || fileControl == nil {
+					return SegmentSample{}, fmt.Errorf("compatibility executor lacks runtime admission: %v", controlErr)
+				}
+				overrides = append(overrides, "SOONG_NINJA=ninja", "NO_ABFS=true", "UNI_NINJA_BIN="+binary)
+			}
+			if fileControl != nil {
+				defer fileControl.close()
+				// File-based admission does not depend on socket connectivity.
+				admissionControl = fileControl
+				admissionCeiling = fileControl.ceiling
+				// -j is the executor's hard ceiling; the prewritten file keeps
+				// initial admission at maxJobs until recovery permits an increase.
+				if admissionCeiling != maxJobs {
+					for index, arg := range cmd.Args {
+						if arg == mode {
+							cmd.Args = append(cmd.Args[:index+1], replaceParallelArgs(cmd.Args[index+1:], admissionCeiling)...)
+							break
+						}
+					}
+				}
+				var extra string
+				cmd.Args, extra = withParallelismFile(cmd.Args, runner.baseEnv, fileControl.path)
+				overrides = append(overrides, "NINJA_EXTRA_ARGS="+extra)
+				fmt.Printf("uni: runtime admission control enabled (-j%d initial, -j%d ceiling); running tasks are preserved\n", maxJobs, admissionCeiling)
+			}
+		}
+	}
+	if report != nil && mode == "--uni-ninja-mode" {
+		report.event("runtime_admission initial_jobs=%d ceiling=%d step=%d interval=%s min_available=max(6GiB,total/5) min_idle_cpus=1 max_memory_psi_full_avg10=%.1f",
+			maxJobs, admissionCeiling, max(1, maxJobs/6), parallelismRampInterval, parallelismRampMaxPSI)
+	}
 	if runner.autoCcacheCompilerCheck {
 		overrides = append(overrides, "CCACHE_COMPILERCHECK=mtime")
 	}
 	if runner.autoCcacheFileClone {
 		overrides = append(overrides, "CCACHE_FILECLONE=true")
 	}
-	pools := runner.admission.decide(maxJobs, snapshot, runner.baseEnv, runner.rustCodegenUnits)
-	pools = pools.forMemoryRetry(memoryRetries)
+	var pools poolDecision
+	if managed {
+		pools = runner.admission.decide(maxJobs, snapshot, runner.baseEnv, runner.rustCodegenUnits)
+		pools = pools.forMemoryRetry(memoryRetries)
+	}
 	highmemJobs, r8Jobs, rustJobs := pools.highmem, pools.r8, pools.rust
 	javaJobs, kotlinJobs := pools.java, pools.kotlin
-	if !pools.highmemExplicit {
+	if managed && !pools.highmemExplicit {
 		overrides = append(overrides, "NINJA_HIGHMEM_NUM_JOBS="+strconv.Itoa(highmemJobs))
 	}
-	if !pools.r8Explicit {
+	if managed && !pools.r8Explicit {
 		overrides = append(overrides, "NINJA_UNI_R8_NUM_JOBS="+strconv.Itoa(r8Jobs))
 	}
-	if !pools.rustExplicit {
+	if managed && !pools.rustExplicit {
 		overrides = append(overrides, "NINJA_UNI_RUST_NUM_JOBS="+strconv.Itoa(rustJobs))
 	}
-	if !pools.javaExplicit {
+	if managed && !pools.javaExplicit {
 		overrides = append(overrides, "NINJA_UNI_JAVA_NUM_JOBS="+strconv.Itoa(javaJobs))
 	}
-	if !pools.kotlinExplicit {
+	if managed && !pools.kotlinExplicit {
 		overrides = append(overrides, "NINJA_UNI_KOTLIN_NUM_JOBS="+strconv.Itoa(kotlinJobs))
 	}
-	fmt.Printf("uni: pools high-memory=%d R8=%d Rust=%d Java=%d Kotlin=%d, available %s\n",
-		highmemJobs, r8Jobs, rustJobs, javaJobs, kotlinJobs, formatBytes(snapshot.Available))
+	if managed {
+		fmt.Printf("uni: pools high-memory=%d R8=%d Rust=%d Java=%d Kotlin=%d, available %s\n",
+			highmemJobs, r8Jobs, rustJobs, javaJobs, kotlinJobs, formatBytes(snapshot.Available))
+	}
 	environment := overrideEnvironment(runner.baseEnv, overrides...)
 	cmd.Env = environment
 
@@ -466,12 +547,13 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 	monitor := startMemoryMonitor(rootIdentity, runner.outDir, telemetrySink, liveTelemetrySink)
 	done := make(chan struct{})
 	cancelFinished := make(chan struct{})
-	pressureTriggered := false
 	go func() {
 		defer close(cancelFinished)
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		var pressure memoryPressureGuard
+		state := adaptiveParallelism{jobs: maxJobs, ceiling: maxJobs, limit: admissionCeiling}
+		var swapTracker swapRateTracker
+		var cpuSampler cpuHeadroomSampler
 		for {
 			select {
 			case <-ctx.Done():
@@ -486,12 +568,21 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 				if mode != "--uni-ninja-mode" {
 					continue
 				}
+				cpu, cpuErr := readCPUCounters()
+				state.boostAllowed = false
+				if cpuErr == nil {
+					state.boostAllowed = cpuSampler.observe(cpu, runtime.NumCPU())
+				} else {
+					cpuSampler = cpuHeadroomSampler{}
+				}
 				memory, memoryErr := ReadMemorySnapshot()
 				psi, psiErr := readMemoryPSI()
 				if memoryErr != nil || psiErr != nil {
-					pressure = memoryPressureGuard{}
+					state.pressure = memoryPressureGuard{}
+					state.ramp.reset()
 					continue
 				}
+				swap := swapTracker.sample(now, memory)
 				linkerHeavy := false
 				if memory.Total > 0 && memory.Available < 2*max(3*gibibyte, memory.Total/8) && psi.full.avg10 >= 35 {
 					linkers := 0
@@ -507,10 +598,19 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 						}
 					}
 				}
-				if pressure.observe(now, memory, psi.full.avg10, linkerHeavy) {
-					pressureTriggered = true
-					terminateBuildProcessTree(rootIdentity, scopeUnit, runner.outDir)
-					return
+				change := state.observe(ctx, now, memory, psi.full.avg10, swap, linkerHeavy, admissionControl)
+				if change.err != nil {
+					fmt.Fprintf(os.Stderr, "uni: admission control unavailable; keeping running tasks at last confirmed -j%d and retrying: %v\n", state.jobs, change.err)
+				} else if change.jobs != change.previous {
+					if tui != nil {
+						tui.updateParallelism(change.jobs)
+					}
+					fmt.Printf("uni: %s: admission parallelism %d -> %d (ceiling=%d, available=%s, memory PSI=%.1f); running tasks are preserved\n",
+						change.reason, change.previous, change.jobs, admissionCeiling, formatBytes(memory.Available), psi.full.avg10)
+				}
+				if report != nil && change.reason != "" {
+					report.event("runtime_parallelism reason=%s previous=%d jobs=%d ceiling=%d boost_allowed=%t available=%q psi_full_avg10=%.1f response=%q error=%q",
+						change.reason, change.previous, state.jobs, admissionCeiling, state.boostAllowed, formatBytes(memory.Available), psi.full.avg10, change.response, fmt.Sprint(change.err))
 				}
 			}
 		}
@@ -540,7 +640,8 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 	}
 	var checkpointErr error
 	if mode == "--uni-ninja-mode" {
-		checkpointErr = checkpointNinjaState(runner.outDir, err != nil, runner.trustOutput)
+		interrupted := ctx.Err() != nil
+		checkpointErr = checkpointNinjaState(runner.outDir, interrupted, runner.trustOutput)
 		if checkpointErr == nil {
 			checkpointErr = clearNinjaRecoveryRequired(runner.outDir)
 		}
@@ -553,12 +654,6 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 	}
 	if leaseErr != nil && err == nil {
 		return sample, fmt.Errorf("clear active build: %w", leaseErr)
-	}
-	if pressureTriggered && err != nil && ctx.Err() == nil && checkpointErr == nil && leaseErr == nil {
-		if len(runningUniProcesses(runner.outDir)) != 0 {
-			return sample, fmt.Errorf("memory recovery stopped: build processes remain")
-		}
-		return sample, errMemoryPressure
 	}
 	if err != nil {
 		if ctx.Err() != nil {
