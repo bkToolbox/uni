@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -30,6 +30,19 @@ type ninjaLogData struct {
 	order  []string
 }
 
+// Keep the fifth field intact, matching the recovery parser's existing behavior.
+func ninjaLogFields(line string) (fields [5]string, ok bool) {
+	for index := 0; index < len(fields)-1; index++ {
+		var found bool
+		fields[index], line, found = strings.Cut(line, "\t")
+		if !found {
+			return fields, false
+		}
+	}
+	fields[len(fields)-1] = line
+	return fields, true
+}
+
 func readNinjaLog(path string) (ninjaLogData, error) {
 	data := ninjaLogData{lines: make(map[string]string)}
 	file, err := os.Open(path)
@@ -55,8 +68,8 @@ func readNinjaLog(path string) (ninjaLogData, error) {
 	data.header = scanner.Text()
 	for scanner.Scan() {
 		line := scanner.Text()
-		fields := strings.SplitN(line, "\t", 5)
-		if len(fields) != 5 || fields[3] == "" {
+		fields, valid := ninjaLogFields(line)
+		if !valid || fields[3] == "" {
 			continue
 		}
 		output := fields[3]
@@ -96,37 +109,38 @@ func mergeNinjaLogs(older, newer ninjaLogData) ninjaLogData {
 	return merged
 }
 
-func filterNinjaLogByOutputs(data ninjaLogData, outDir string) ninjaLogData {
-	filtered := ninjaLogData{
-		header: data.header,
-		lines:  make(map[string]string, len(data.lines)),
-		order:  make([]string, 0, len(data.order)),
+type restatArtifactRule struct {
+	dirMarker string
+	suffixes  []string
+}
+
+var restatAPIArtifactRules = []restatArtifactRule{
+	{
+		dirMarker: "/exportable/",
+		suffixes:  []string{"-stubs.srcjar", "_annotations.zip", "_api.txt", "_removed.txt"},
+	},
+	{
+		dirMarker: "/everything/",
+		suffixes:  []string{"_api.txt", "_removed.txt", "api_lint.timestamp", "check_last_released_api.timestamp"},
+	},
+}
+
+func isRestatAPIArtifact(output string) bool {
+	slash := filepath.ToSlash(output)
+	if !strings.Contains(slash, "/.intermediates/") {
+		return false
 	}
-	for _, output := range data.order {
-		line := data.lines[output]
-		fields := strings.SplitN(line, "\t", 5)
-		if len(fields) != 5 {
+	for _, rule := range restatAPIArtifactRules {
+		if !strings.Contains(slash, rule.dirMarker) {
 			continue
 		}
-		loggedMtime, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil {
-			continue
-		}
-		path := output
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(filepath.Dir(outDir), filepath.FromSlash(path))
-			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-				path = filepath.Join(outDir, filepath.FromSlash(output))
+		for _, suffix := range rule.suffixes {
+			if strings.HasSuffix(slash, suffix) {
+				return true
 			}
 		}
-		info, err := os.Stat(path)
-		if err != nil || info.ModTime().UnixNano() != loggedMtime {
-			continue
-		}
-		filtered.order = append(filtered.order, output)
-		filtered.lines[output] = line
 	}
-	return filtered
+	return false
 }
 
 func apiNinjaOutput(output string) bool {
@@ -134,53 +148,120 @@ func apiNinjaOutput(output string) bool {
 	if !strings.Contains(normalized, "/.intermediates/") {
 		return false
 	}
-	return strings.Contains(normalized, "/api/") ||
-		strings.Contains(normalized, "_api.txt") ||
-		strings.Contains(normalized, "_removed.txt") ||
-		strings.Contains(normalized, "check_current_api.timestamp") ||
-		strings.Contains(normalized, "check_last_released_api.timestamp") ||
-		strings.Contains(normalized, "api_lint.timestamp")
+	for _, marker := range []string{
+		"_api.txt",
+		"_removed.txt",
+		"check_current_api.timestamp",
+		"check_last_released_api.timestamp",
+		"api_lint.timestamp",
+	} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
 }
 
-func filterTrustedNinjaLogByAPIOutputs(data ninjaLogData, outDir string, apiMismatch bool) ninjaLogData {
-	filtered := ninjaLogData{
+func ninjaOutputPath(output, outDir string) string {
+	if filepath.IsAbs(output) {
+		return output
+	}
+	rel := filepath.FromSlash(output)
+	fromTop := filepath.Join(filepath.Dir(outDir), rel)
+	if _, err := os.Stat(fromTop); !errors.Is(err, os.ErrNotExist) {
+		return fromTop
+	}
+	return filepath.Join(outDir, rel)
+}
+
+func parseNinjaLogMtime(line string) (int64, bool) {
+	fields, ok := ninjaLogFields(line)
+	if !ok {
+		return 0, false
+	}
+	mtime, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return mtime, true
+}
+
+func filterNinjaLogEntries(data ninjaLogData, keep func(output, line string) bool) ninjaLogData {
+	out := ninjaLogData{
 		header: data.header,
 		lines:  make(map[string]string, len(data.lines)),
 		order:  make([]string, 0, len(data.order)),
 	}
 	for _, output := range data.order {
 		line := data.lines[output]
-		if !apiNinjaOutput(output) {
-			filtered.order = append(filtered.order, output)
-			filtered.lines[output] = line
+		if !keep(output, line) {
 			continue
+		}
+		out.order = append(out.order, output)
+		out.lines[output] = line
+	}
+	return out
+}
+
+func outputMtimeMatchesLog(output string, diskMtime, loggedMtime int64) bool {
+	if diskMtime == loggedMtime {
+		return true
+	}
+	// Restat API rules keep existing artifact mtimes when outputs are byte-identical
+	// while Ninja records the newer input mtime in .ninja_log.
+	return diskMtime < loggedMtime && isRestatAPIArtifact(output)
+}
+
+func filterNinjaLogByOutputs(data ninjaLogData, outDir string) ninjaLogData {
+	return filterNinjaLogEntries(data, func(output, line string) bool {
+		loggedMtime, ok := parseNinjaLogMtime(line)
+		if !ok {
+			return false
+		}
+		info, err := os.Stat(ninjaOutputPath(output, outDir))
+		if err != nil {
+			return false
+		}
+		return outputMtimeMatchesLog(output, info.ModTime().UnixNano(), loggedMtime)
+	})
+}
+
+func filterNinjaLogByInterruptedOutputs(data ninjaLogData, outDir string) ninjaLogData {
+	return filterNinjaLogEntries(data, func(output, line string) bool {
+		loggedMtime, ok := parseNinjaLogMtime(line)
+		if !ok {
+			return false
+		}
+		info, err := os.Stat(ninjaOutputPath(output, outDir))
+		if err != nil {
+			return false
+		}
+		diskMtime := info.ModTime().UnixNano()
+		if diskMtime > loggedMtime && !isRestatAPIArtifact(output) {
+			return false
+		}
+		return true
+	})
+}
+
+func filterNinjaLogByAPIOutputs(data ninjaLogData, outDir string, apiMismatch bool) ninjaLogData {
+	return filterNinjaLogEntries(data, func(output, line string) bool {
+		if !apiNinjaOutput(output) {
+			return true
 		}
 		if apiMismatch {
-			continue
+			return false
 		}
-		fields := strings.SplitN(line, "\t", 5)
-		if len(fields) != 5 {
-			continue
+		loggedMtime, ok := parseNinjaLogMtime(line)
+		if !ok {
+			return false
 		}
-		loggedMtime, err := strconv.ParseInt(fields[2], 10, 64)
+		info, err := os.Stat(ninjaOutputPath(output, outDir))
 		if err != nil {
-			continue
+			return false
 		}
-		path := output
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(filepath.Dir(outDir), filepath.FromSlash(path))
-			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-				path = filepath.Join(outDir, filepath.FromSlash(output))
-			}
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.ModTime().UnixNano() != loggedMtime {
-			continue
-		}
-		filtered.order = append(filtered.order, output)
-		filtered.lines[output] = line
-	}
-	return filtered
+		return outputMtimeMatchesLog(output, info.ModTime().UnixNano(), loggedMtime)
+	})
 }
 
 func apiSnapshotMismatch(outDir string) (bool, error) {
@@ -445,15 +526,6 @@ func ninjaRecoveryRequired(outDir string) (bool, error) {
 func recoverNinjaLog(outDir string, forceMerge, trustOutput bool) error {
 	currentPath := filepath.Join(outDir, ".ninja_log")
 	backupPath := filepath.Join(ninjaRecoveryDirectory(outDir), ".ninja_log")
-	if !forceMerge && !trustOutput {
-		equal, err := filesEqual(currentPath, backupPath)
-		if err != nil {
-			return err
-		}
-		if equal {
-			return nil
-		}
-	}
 	backup, backupErr := readNinjaLog(backupPath)
 	current, currentErr := readNinjaLog(currentPath)
 	if backupErr != nil && currentErr != nil {
@@ -471,22 +543,20 @@ func recoverNinjaLog(outDir string, forceMerge, trustOutput bool) error {
 	if currentErr != nil {
 		current = ninjaLogData{lines: make(map[string]string)}
 	}
-	fullValidation := !trustOutput
-	apiMismatch := false
-	if trustOutput {
-		var err error
-		apiMismatch, err = apiSnapshotMismatch(outDir)
-		if err != nil {
-			return err
-		}
-	}
-	if fullValidation {
+	if forceMerge && !trustOutput {
 		backup = filterNinjaLogByOutputs(backup, outDir)
 		current = filterNinjaLogByOutputs(current, outDir)
-	} else {
-		backup = filterTrustedNinjaLogByAPIOutputs(backup, outDir, apiMismatch)
-		current = filterTrustedNinjaLogByAPIOutputs(current, outDir, apiMismatch)
 	}
+	apiMismatch, err := apiSnapshotMismatch(outDir)
+	if err != nil {
+		return err
+	}
+	if forceMerge && !trustOutput {
+		backup = filterNinjaLogByInterruptedOutputs(backup, outDir)
+		current = filterNinjaLogByInterruptedOutputs(current, outDir)
+	}
+	backup = filterNinjaLogByAPIOutputs(backup, outDir, apiMismatch)
+	current = filterNinjaLogByAPIOutputs(current, outDir, apiMismatch)
 	merged := mergeNinjaLogs(backup, current)
 	if merged.header == "" {
 		return nil
