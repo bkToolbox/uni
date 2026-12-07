@@ -20,7 +20,7 @@ import (
 func TestInitializeSigningKeysAndReuse(t *testing.T) {
 	top := t.TempDir()
 	keysDir := filepath.Join(t.TempDir(), "android-certs")
-	options, err := ParseOptions([]string{"--init-signing-keys", keysDir})
+	options, err := ParseOptions([]string{"--gen-keys", keysDir})
 	if err != nil || options.InitSigningKeys != keysDir || options.FullBuild {
 		t.Fatalf("invalid initialization options: %+v, %v", options, err)
 	}
@@ -105,7 +105,7 @@ func TestRunInitializesKeysWithoutLunchOrBuild(t *testing.T) {
 	t.Setenv("TOP", top)
 	t.Setenv("TARGET_PRODUCT", "")
 	keysDir := filepath.Join(t.TempDir(), "android-certs")
-	options, err := ParseOptions([]string{"--init-signing-keys", keysDir})
+	options, err := ParseOptions([]string{"--gen-keys", keysDir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +126,10 @@ func TestInitializeSigningKeysRejectsSourceTree(t *testing.T) {
 
 func TestInitializeSigningKeysRejectsBuildOptions(t *testing.T) {
 	for _, args := range [][]string{
-		{"--init-signing-keys=", "otapackage"},
-		{"--init-signing-keys", "keys", "otapackage"},
-		{"--init-signing-keys", "keys", "--sign-keys", "keys"},
-		{"--init-signing-keys", "keys", "-j18"},
+		{"--gen-keys=", "otapackage"},
+		{"--gen-keys", "keys", "otapackage"},
+		{"--gen-keys", "keys", "--sign", "keys"},
+		{"--gen-keys", "keys", "-j18"},
 	} {
 		if _, err := ParseOptions(args); err == nil {
 			t.Fatalf("invalid key initialization accepted: %v", args)
@@ -261,7 +261,7 @@ func writeSigningKeys(t *testing.T, directory string) {
 }
 
 func TestSigningBuildOptions(t *testing.T) {
-	options, err := ParseOptions([]string{"--sign-keys", "keys", "-j18", "otapackage"})
+	options, err := ParseOptions([]string{"--sign", "keys", "-j18", "otapackage"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestSigningBuildOptions(t *testing.T) {
 		strings.Contains(strings.Join(options.BuildArgs, " "), "otapackage") {
 		t.Fatalf("unexpected signing build options: %+v", options)
 	}
-	options, err = ParseOptions([]string{"--sign-keys", "keys", "--sign-path", "Sign.Out", "-j18", "otapackage"})
+	options, err = ParseOptions([]string{"--sign", "keys", "--sign-out", "Sign.Out", "-j18", "otapackage"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,8 +278,8 @@ func TestSigningBuildOptions(t *testing.T) {
 		t.Fatalf("sign path = %q", options.SignPath)
 	}
 	for _, args := range [][]string{
-		{"--sign-keys", "keys", "uwu-f"},
-		{"--sign-keys", "keys", "uwu", "uwu-f"},
+		{"--sign", "keys", "uwu-f"},
+		{"--sign", "keys", "uwu", "uwu-f"},
 	} {
 		options, err = ParseOptions(args)
 		if err != nil {
@@ -291,11 +291,11 @@ func TestSigningBuildOptions(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"--sign-keys", "keys", "--trust-output", "otapackage"},
-		{"--sign-keys", "keys", "updatepackage"},
-		{"--sign-check"},
-		{"--sign-keys", "keys", "--sign-check", "otapackage"},
-		{"--sign-path", "Sign.Out", "otapackage"},
+		{"--sign", "keys", "--skip-verify", "otapackage"},
+		{"--sign", "keys", "updatepackage"},
+		{"--sign-test"},
+		{"--sign", "keys", "--sign-test", "otapackage"},
+		{"--sign-out", "Sign.Out", "otapackage"},
 	} {
 		if _, err := ParseOptions(args); err == nil {
 			t.Fatalf("unsafe signing options accepted: %v", args)

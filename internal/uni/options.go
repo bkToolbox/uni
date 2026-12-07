@@ -78,87 +78,81 @@ func Usage() string {
 const usageEnglish = `Usage: uni [options] [targets...]
 
 Options:
-  --tui=MODE           Configure TUI: en (default), zh, off, no-sidebar (comma-separated)
-  -j N, -jN            Run up to N jobs in parallel
-  -k N, -kN            Keep going until N jobs fail; -k means no limit
-  -l N, -lN            Start jobs only while load average is below N
-  --batch-size=N       Set targets per segment (350-4096; default 4096)
-  --static             Use a fixed schedule (compatibility option)
-  --plan               Print the schedule without running Ninja
-  --trust-output       Skip recovered output validation
-  --assume-existing    Reuse unlogged outputs, except API validation outputs
-  --force-reuse        Reuse the graph without source freshness checks
-  --debug              Write a detailed report to OUT_DIR (default)
-  --no-debug           Disable the detailed report for this run
-  --clean-logs         Remove build logs without touching build outputs
-  -i, --install        Install the single APK target after a successful build
-  -t, --target SERIAL  Select the Android device for --install
-  --init-signing-keys=DIR  Generate release keys once outside the source tree
-  --sign-keys=DIR      Build and sign an OTA with keys from DIR
-  --sign-path=DIR      Write signed packages to DIR
-  --sign-config=FILE   Read additional APK/APEX signing mappings
-  --sign-check         Sign existing target files into an isolated check directory
-  --dev                Rebuild the R8 index for this run
-  --dev-auto           Enable automatic R8 index refresh
-  --no-dev-auto        Disable automatic R8 index refresh
-  showcommands         Print executed build commands
-  -h, --help           Show this help
+  --tui=MODE          TUI mode: en, zh, off, no-sidebar
+  -j N                Max parallel jobs
+  -k N                Stop after N failures (-k: unlimited)
+  -l N, --max-load=N  Start jobs only below load N
+  --batch-size=N      Targets per batch (350-4096)
+  --fixed-batch       Keep batch size fixed
+  --dry-run           Print schedule without building
+  --skip-verify       Skip output check on recovery
+  --reuse-outputs     Reuse unlogged outputs (rebuild API checks)
+  --reuse-graph       Reuse build graph without source check
+  --report            Write build report (default)
+  --no-report         Disable build report
+  --clean-logs        Delete build logs only
+  -i, --install       Install built APK to device
+  -s, --device=ID     ADB device serial for --install
+  --gen-keys=DIR      Generate signing keys in DIR
+  --sign=DIR          Sign build with keys in DIR
+  --sign-out=DIR      Output directory for signed packages
+  --sign-config=FILE  Extra APK/APEX signing mappings
+  --sign-test         Test-sign existing target-files
+  --refresh-r8        Rebuild R8 index once
+  --auto-r8           Enable automatic R8 index refresh
+  --no-auto-r8        Disable automatic R8 index refresh
+  showcommands        Print executed commands
+  -h, --help          Show this help
 
 Release targets:
-  uwu                  Build otapackage and publish an uwuAOSP-named OTA
-  uwu-f                Build updatepackage and publish an uwuAOSP-named fastboot package
+  uwu                 Build otapackage and publish OTA package
+  uwu-f               Build updatepackage and publish fastboot package
 
 Examples:
   uni
   uni -j8 otapackage
-  uni -j12 uwu
-  uni -j12 uwu-f
-  uni -j12 uwu uwu-f
   uni SystemUI
-  uni --debug -j8 otapackage
+  uni --no-report -j8 otapackage
 `
 
 const usageChinese = `用法: uni [选项] [目标...]
 
 选项:
-  --tui=模式           配置 TUI：en（默认）、zh、off、no-sidebar（可用逗号组合）
-  -j N, -jN            最多并行执行 N 个任务
-  -k N, -kN            失败 N 个任务后停止；-k 表示不限制
-  -l N, -lN            系统负载低于 N 时才启动新任务
-  --batch-size=N       设置每段目标数（350-4096，默认 4096）
-  --static             使用固定调度（兼容选项）
-  --plan               输出调度计划，不执行 Ninja
-  --trust-output       跳过恢复产物校验
-  --assume-existing    复用缺少 Ninja 日志的产物，但重建 API 校验产物
-  --force-reuse        跳过源码新鲜度检查并复用构建图
-  --debug              在 OUT_DIR 写入详细调试报告（默认开启）
-  --no-debug           本次关闭详细调试报告
-  --clean-logs         清理构建日志，不删除编译产物
-  -i, --install        单个 APK 目标构建成功后安装
-  -t, --target 序列号  指定 --install 使用的 Android 设备
-  --init-signing-keys=目录  在源码树外一次性生成发布密钥
-  --sign-keys=目录      使用目录中的密钥构建并签名 OTA
-  --sign-path=目录      指定签名产物目录
-  --sign-config=文件    读取额外 APK/APEX 签名映射
-  --sign-check         将已有 target-files 签名到隔离检查目录
-  --dev                本次重新生成 R8 索引
-  --dev-auto           开启 R8 索引自动刷新
-  --no-dev-auto        关闭 R8 索引自动刷新
-  showcommands         输出实际执行的构建命令
-  -h, --help           显示帮助
+  --tui=模式          界面模式：en、zh、off、no-sidebar
+  -j N                最大并行任务数
+  -k N                失败 N 次停止（-k 不限制）
+  -l N, --max-load=N  系统负载上限
+  --batch-size=N      每批目标数（350-4096）
+  --fixed-batch       固定批次大小，不动态调整
+  --dry-run           仅预览调度计划，不执行构建
+  --skip-verify       恢复构建时跳过产物校验
+  --reuse-outputs     复用未记录的已有产物（仍重检 API）
+  --reuse-graph       跳过源码检查，直接复用构建图
+  --report            写入构建报告（默认开启）
+  --no-report         关闭本次构建报告
+  --clean-logs        仅清理构建日志
+  -i, --install       构建成功后安装 APK
+  -s, --device=ID     指定安装设备序列号
+  --gen-keys=目录     在指定目录生成签名密钥
+  --sign=目录         使用指定目录密钥签名构建
+  --sign-out=目录     指定签名包输出目录
+  --sign-config=文件  额外 APK/APEX 签名映射
+  --sign-test         用已有 target-files 测试签名
+  --refresh-r8        本次重建 R8 索引
+  --auto-r8           开启 R8 索引自动刷新
+  --no-auto-r8        关闭 R8 索引自动刷新
+  showcommands        输出实际执行的构建命令
+  -h, --help          显示帮助
 
 发布目标:
-  uwu                  构建 otapackage，并输出 uwuAOSP 命名的 OTA 包
-  uwu-f                构建 updatepackage，并输出 uwuAOSP 命名的 fastboot 包
+  uwu                 构建 otapackage 并输出 OTA 包
+  uwu-f               构建 updatepackage 并输出 fastboot 包
 
 示例:
   uni
   uni -j8 otapackage
-  uni -j12 uwu
-  uni -j12 uwu-f
-  uni -j12 uwu uwu-f
   uni SystemUI
-  uni --debug -j8 otapackage
+  uni --no-report -j8 otapackage
 `
 
 func parsePositiveInt(value, name string) (int, error) {
@@ -203,25 +197,26 @@ func customValue(args []string, index *int, name string) (string, bool, error) {
 
 func normalizeSingleDashOptions(args []string) []string {
 	aliases := map[string]string{
-		"-batch-size":        "--batch-size",
-		"-tui":               "--tui",
-		"-static":            "--static",
-		"-plan":              "--plan",
-		"-trust-output":      "--trust-output",
-		"-assume-existing":   "--assume-existing",
-		"-force-reuse":       "--force-reuse",
-		"-debug":             "--debug",
-		"-no-debug":          "--no-debug",
-		"-dev":               "--dev",
-		"-dev-auto":          "--dev-auto",
-		"-no-dev-auto":       "--no-dev-auto",
-		"-load-average":      "--load-average",
-		"-clean-logs":        "--clean-logs",
-		"-init-signing-keys": "--init-signing-keys",
-		"-sign-keys":         "--sign-keys",
-		"-sign-path":         "--sign-path",
-		"-sign-config":       "--sign-config",
-		"-sign-check":        "--sign-check",
+		"-batch-size":    "--batch-size",
+		"-tui":           "--tui",
+		"-fixed-batch":   "--fixed-batch",
+		"-dry-run":       "--dry-run",
+		"-skip-verify":   "--skip-verify",
+		"-reuse-outputs": "--reuse-outputs",
+		"-reuse-graph":   "--reuse-graph",
+		"-report":        "--report",
+		"-no-report":     "--no-report",
+		"-refresh-r8":    "--refresh-r8",
+		"-auto-r8":       "--auto-r8",
+		"-no-auto-r8":    "--no-auto-r8",
+		"-max-load":      "--max-load",
+		"-clean-logs":    "--clean-logs",
+		"-device":        "--device",
+		"-gen-keys":      "--gen-keys",
+		"-sign":          "--sign",
+		"-sign-out":      "--sign-out",
+		"-sign-config":   "--sign-config",
+		"-sign-test":     "--sign-test",
 	}
 	normalized := append([]string(nil), args...)
 	for index, arg := range normalized {
@@ -247,14 +242,30 @@ func ParseOptions(args []string) (Options, error) {
 	}
 	args = normalizeSingleDashOptions(args)
 	legacyOptions := map[string]string{
-		"--uni-static":          "--static",
-		"--uni-plan":            "--plan",
-		"--uni-trust-output":    "--trust-output",
-		"--uni-assume-existing": "--assume-existing",
-		"--uni-force-reuse":     "--force-reuse",
+		"--uni-static":          "--fixed-batch",
+		"--uni-plan":            "--dry-run",
+		"--uni-trust-output":    "--skip-verify",
+		"--uni-assume-existing": "--reuse-outputs",
+		"--uni-force-reuse":     "--reuse-graph",
 		"--uni-batch-size":      "--batch-size",
-		"-dev_1":                "--dev-auto",
-		"-dev_0":                "--no-dev-auto",
+		"--static":              "--fixed-batch",
+		"--plan":                "--dry-run",
+		"--trust-output":        "--skip-verify",
+		"--assume-existing":     "--reuse-outputs",
+		"--force-reuse":         "--reuse-graph",
+		"--debug":               "--report",
+		"--no-debug":            "--no-report",
+		"--dev":                 "--refresh-r8",
+		"--dev-auto":            "--auto-r8",
+		"--no-dev-auto":         "--no-auto-r8",
+		"--load-average":        "--max-load",
+		"--target":              "--device",
+		"--init-signing-keys":   "--gen-keys",
+		"--sign-keys":           "--sign",
+		"--sign-path":           "--sign-out",
+		"--sign-check":          "--sign-test",
+		"-dev_1":                "--auto-r8",
+		"-dev_0":                "--no-auto-r8",
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -269,26 +280,26 @@ func ParseOptions(args []string) (Options, error) {
 		case "-h", "-help", "--help":
 			options.Help = true
 			continue
-		case "--static":
+		case "--fixed-batch":
 			options.Static = true
 			continue
-		case "--plan":
+		case "--dry-run":
 			options.Plan = true
 			continue
-		case "--trust-output":
+		case "--skip-verify":
 			options.TrustOutput = true
 			continue
-		case "--assume-existing":
+		case "--reuse-outputs":
 			options.AssumeExisting = true
 			options.TrustOutput = true
 			continue
-		case "--force-reuse":
+		case "--reuse-graph":
 			options.ForceReuse = true
 			continue
-		case "--debug":
+		case "--report":
 			options.Debug = true
 			continue
-		case "--no-debug":
+		case "--no-report":
 			options.Debug = false
 			continue
 		case "--clean-logs":
@@ -297,24 +308,24 @@ func ParseOptions(args []string) (Options, error) {
 		case "-i", "--install":
 			options.Install = true
 			continue
-		case "-t":
-			serial, err := parseDeviceSerialArg(args, &i, "-t")
+		case "-s":
+			serial, err := parseDeviceSerialArg(args, &i, "-s")
 			if err != nil {
 				return Options{}, err
 			}
 			options.InstallTarget = serial
 			continue
-		case "--sign-check":
+		case "--sign-test":
 			options.SignCheck = true
 			continue
-		case "--dev":
+		case "--refresh-r8":
 			options.Dev = true
 			continue
-		case "--dev-auto":
+		case "--auto-r8":
 			options.DevAuto = true
 			options.DevAutoSet = true
 			continue
-		case "--no-dev-auto":
+		case "--no-auto-r8":
 			options.DevAuto = false
 			options.DevAutoSet = true
 			continue
@@ -340,7 +351,7 @@ func ParseOptions(args []string) (Options, error) {
 			options.Targets = append(options.Targets, target)
 			continue
 		}
-		if serial, matched, err := parseDeviceSerialFlag(args, &i, "--target"); matched {
+		if serial, matched, err := parseDeviceSerialFlag(args, &i, "--device"); matched {
 			if err != nil {
 				return Options{}, err
 			}
@@ -370,11 +381,11 @@ func ParseOptions(args []string) (Options, error) {
 			options.BatchSize = batchSize
 			continue
 		}
-		if value, matched, err := customValue(args, &i, "--load-average"); matched {
+		if value, matched, err := customValue(args, &i, "--max-load"); matched {
 			if err != nil {
 				return Options{}, err
 			}
-			loadAverage, err := parsePositiveFloat(value, "--load-average")
+			loadAverage, err := parsePositiveFloat(value, "--max-load")
 			if err != nil {
 				return Options{}, err
 			}
@@ -382,32 +393,32 @@ func ParseOptions(args []string) (Options, error) {
 			options.LoadSet = true
 			continue
 		}
-		if value, matched, err := customValue(args, &i, "--sign-keys"); matched {
+		if value, matched, err := customValue(args, &i, "--sign"); matched {
 			if err != nil {
 				return Options{}, err
 			}
 			if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
-				return Options{}, fmt.Errorf("--sign-keys requires a directory")
+				return Options{}, fmt.Errorf("--sign requires a directory")
 			}
 			options.SignKeys = value
 			continue
 		}
-		if value, matched, err := customValue(args, &i, "--sign-path"); matched {
+		if value, matched, err := customValue(args, &i, "--sign-out"); matched {
 			if err != nil {
 				return Options{}, err
 			}
 			if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
-				return Options{}, fmt.Errorf("--sign-path requires a directory")
+				return Options{}, fmt.Errorf("--sign-out requires a directory")
 			}
 			options.SignPath = value
 			continue
 		}
-		if value, matched, err := customValue(args, &i, "--init-signing-keys"); matched {
+		if value, matched, err := customValue(args, &i, "--gen-keys"); matched {
 			if err != nil {
 				return Options{}, err
 			}
 			if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
-				return Options{}, fmt.Errorf("--init-signing-keys requires a directory")
+				return Options{}, fmt.Errorf("--gen-keys requires a directory")
 			}
 			options.InitSigningKeys = value
 			continue
@@ -518,7 +529,7 @@ func ParseOptions(args []string) (Options, error) {
 		return Options{}, fmt.Errorf("uwu and uwu-f cannot be combined with other build targets")
 	}
 	if options.Dev && options.DevAutoSet && options.DevAuto {
-		return Options{}, fmt.Errorf("--dev and --dev-auto cannot be used together")
+		return Options{}, fmt.Errorf("--refresh-r8 and --auto-r8 cannot be used together")
 	}
 	if options.InitSigningKeys != "" {
 		if len(options.BuildArgs) > 0 || options.SignKeys != "" || options.SignConfig != "" ||
@@ -526,29 +537,29 @@ func ParseOptions(args []string) (Options, error) {
 			options.SignCheck || options.CleanLogs || options.Plan || options.Static ||
 			options.Dev || options.DevAutoSet || options.ForceReuse || options.TrustOutput ||
 			options.AssumeExisting || options.Dist {
-			return Options{}, fmt.Errorf("--init-signing-keys must be used alone")
+			return Options{}, fmt.Errorf("--gen-keys must be used alone")
 		}
 		options.FullBuild = false
 		return options, nil
 	}
 	if options.SignConfig != "" && options.SignKeys == "" {
-		return Options{}, fmt.Errorf("--sign-config requires --sign-keys")
+		return Options{}, fmt.Errorf("--sign-config requires --sign")
 	}
 	if options.SignPath != "" && options.SignKeys == "" {
-		return Options{}, fmt.Errorf("--sign-path requires --sign-keys")
+		return Options{}, fmt.Errorf("--sign-out requires --sign")
 	}
 	if options.CleanLogs && options.SignKeys != "" {
-		return Options{}, fmt.Errorf("--clean-logs cannot be combined with --sign-keys")
+		return Options{}, fmt.Errorf("--clean-logs cannot be combined with --sign")
 	}
 	if options.SignCheck && options.SignKeys == "" {
-		return Options{}, fmt.Errorf("--sign-check requires --sign-keys")
+		return Options{}, fmt.Errorf("--sign-test requires --sign")
 	}
 	if options.SignKeys != "" && (options.TrustOutput || options.AssumeExisting) {
-		return Options{}, fmt.Errorf("--sign-keys cannot be combined with --trust-output or --assume-existing")
+		return Options{}, fmt.Errorf("--sign cannot be combined with --skip-verify or --reuse-outputs")
 	}
 	if options.SignCheck {
 		if len(options.Targets) > 0 || options.Dist {
-			return Options{}, fmt.Errorf("--sign-check uses existing target files and cannot be combined with build targets")
+			return Options{}, fmt.Errorf("--sign-test uses existing target files and cannot be combined with build targets")
 		}
 		options.FullBuild = false
 	} else if options.SignKeys != "" {
@@ -678,7 +689,7 @@ func parseDeviceSerialFlag(args []string, index *int, flagName string) (string, 
 func validateInstallOptions(options Options) error {
 	if !options.Install {
 		if options.InstallTarget != "" {
-			return fmt.Errorf("--target requires --install")
+			return fmt.Errorf("--device requires --install")
 		}
 		return nil
 	}

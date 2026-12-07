@@ -116,7 +116,7 @@ func pickADBSerial(devices []adbDeviceEntry, requested string) (string, error) {
 	case 1:
 		return online[0], nil
 	default:
-		return "", fmt.Errorf("multiple ADB devices online (%s); specify --target or ANDROID_SERIAL", strings.Join(online, ", "))
+		return "", fmt.Errorf("multiple ADB devices online (%s); specify --device or ANDROID_SERIAL", strings.Join(online, ", "))
 	}
 }
 

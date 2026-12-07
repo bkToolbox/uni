@@ -52,7 +52,7 @@ func signingBuildOptions(options Options) (Options, error) {
 			(options.PackageMode == packageModeFastboot || options.PackageMode == packageModeBoth) {
 			continue
 		}
-		return Options{}, fmt.Errorf("--sign-keys supports otapackage, uwu, and uwu-f")
+		return Options{}, fmt.Errorf("--sign supports otapackage, uwu, and uwu-f")
 	}
 	args := make([]string, 0, len(options.BuildArgs)+2)
 	for _, arg := range options.BuildArgs {
@@ -114,7 +114,7 @@ func applyVendorPrivateKeySigningPolicy(top string, options Options) (Options, e
 		return options, err
 	}
 	if options.SignCheck {
-		return options, fmt.Errorf("build-system private keys found at %s; --sign-check is disabled when build-system OTA signing is active", keysDir)
+		return options, fmt.Errorf("build-system private keys found at %s; --sign-test is disabled when build-system OTA signing is active", keysDir)
 	}
 
 	switch options.PackageMode {

@@ -12,7 +12,7 @@ import (
 func TestParseOptionsFullBuild(t *testing.T) {
 	options, err := ParseOptions([]string{
 		"-j", "12", "-k3", "--batch-size=550",
-		"-l", "18.5", "--debug", "--dev", "--assume-existing", "FOO=bar", "otapackage", "dist",
+		"-l", "18.5", "--report", "--refresh-r8", "--reuse-outputs", "FOO=bar", "otapackage", "dist",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,8 +61,8 @@ func TestParseOptionsInstallFlags(t *testing.T) {
 	}{
 		{args: []string{"-i", "SystemUI"}},
 		{args: []string{"--install", "SystemUI"}},
-		{args: []string{"-t", "emulator-5554", "-i", "SystemUI"}, wantSerial: "emulator-5554"},
-		{args: []string{"--target=emulator-5554", "--install", "SystemUI"}, wantSerial: "emulator-5554"},
+		{args: []string{"-s", "emulator-5554", "-i", "SystemUI"}, wantSerial: "emulator-5554"},
+		{args: []string{"--device=emulator-5554", "--install", "SystemUI"}, wantSerial: "emulator-5554"},
 	}
 	for _, tc := range validCases {
 		got, err := ParseOptions(tc.args)
@@ -80,10 +80,10 @@ func TestParseOptionsInstallFlags(t *testing.T) {
 		{"--install"},
 		{"--install", "SystemUI", "Launcher3QuickStep"},
 		{"--install", "droid"},
-		{"--install", "--plan", "SystemUI"},
+		{"--install", "--dry-run", "SystemUI"},
 		{"--install", "uwu"},
-		{"--target", "emulator-5554", "SystemUI"},
-		{"--install", "-t"},
+		{"--device", "emulator-5554", "SystemUI"},
+		{"--install", "-s"},
 	}
 	for _, args := range invalidCases {
 		if _, err := ParseOptions(args); err == nil {
@@ -149,7 +149,7 @@ func TestParseOptionsReleasePackageAliases(t *testing.T) {
 			t.Fatalf("conflicting release package arguments were accepted: %v", args)
 		}
 	}
-	signed, err := ParseOptions([]string{"--sign-keys", "keys", "uwu"})
+	signed, err := ParseOptions([]string{"--sign", "keys", "uwu"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestParseOptionsReleasePackageAliases(t *testing.T) {
 }
 
 func TestParseOptionsCanDisableDebugReport(t *testing.T) {
-	options, err := ParseOptions([]string{"--no-debug", "SystemUI"})
+	options, err := ParseOptions([]string{"--no-report", "SystemUI"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestParseOptionsCleanLogs(t *testing.T) {
 }
 
 func TestParseOptionsAutomaticDeveloperMode(t *testing.T) {
-	options, err := ParseOptions([]string{"--dev-auto", "otapackage"})
+	options, err := ParseOptions([]string{"--auto-r8", "otapackage"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,10 +195,10 @@ func TestParseOptionsAutomaticDeveloperMode(t *testing.T) {
 	if !reflect.DeepEqual(options.BuildArgs, []string{"otapackage"}) {
 		t.Fatalf("automatic developer option leaked into build arguments: %v", options.BuildArgs)
 	}
-	if _, err := ParseOptions([]string{"--dev", "--dev-auto"}); err == nil {
+	if _, err := ParseOptions([]string{"--refresh-r8", "--auto-r8"}); err == nil {
 		t.Fatal("conflicting developer options were accepted")
 	}
-	disabled, err := ParseOptions([]string{"--no-dev-auto", "otapackage"})
+	disabled, err := ParseOptions([]string{"--no-auto-r8", "otapackage"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,12 @@ func TestParseOptionsRejectsInvalidBatch(t *testing.T) {
 }
 
 func TestParseOptionsRejectsRenamedOptions(t *testing.T) {
-	for _, option := range []string{"--uni-plan", "--uni-batch-size=500", "-dev_1"} {
+	for _, option := range []string{
+		"--uni-plan", "--uni-batch-size=500", "-dev_1",
+		"--static", "--plan", "--trust-output", "--assume-existing",
+		"--force-reuse", "--debug", "--dev", "--dev-auto",
+		"--sign-keys=keys", "--init-signing-keys=keys", "--target=abc",
+	} {
 		if _, err := ParseOptions([]string{option}); err == nil {
 			t.Fatalf("renamed option %q was accepted", option)
 		}
@@ -291,8 +296,8 @@ func TestHelpOptionAndLocale(t *testing.T) {
 
 func TestSingleDashLongOptions(t *testing.T) {
 	options, err := ParseOptions([]string{
-		"-batch-size=600", "-static", "-plan", "-trust-output", "-assume-existing",
-		"-force-reuse", "-debug", "-dev", "-load-average", "12", "otapackage",
+		"-batch-size=600", "-fixed-batch", "-dry-run", "-skip-verify", "-reuse-outputs",
+		"-reuse-graph", "-report", "-refresh-r8", "-max-load", "12", "otapackage",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -302,7 +307,7 @@ func TestSingleDashLongOptions(t *testing.T) {
 		!options.LoadSet || options.LoadAverage != 12 {
 		t.Fatalf("unexpected single-dash options: %+v", options)
 	}
-	for _, args := range [][]string{{"-dev-auto"}, {"-no-dev-auto"}} {
+	for _, args := range [][]string{{"-auto-r8"}, {"-no-auto-r8"}} {
 		if _, err := ParseOptions(args); err != nil {
 			t.Fatalf("single-dash option %q failed: %v", args[0], err)
 		}
@@ -310,7 +315,7 @@ func TestSingleDashLongOptions(t *testing.T) {
 }
 
 func TestParseOptionsLoadAverage(t *testing.T) {
-	for _, args := range [][]string{{"-l12", "SystemUI"}, {"--load-average=12", "SystemUI"}} {
+	for _, args := range [][]string{{"-l12", "SystemUI"}, {"--max-load=12", "SystemUI"}} {
 		options, err := ParseOptions(args)
 		if err != nil {
 			t.Fatal(err)

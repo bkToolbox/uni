@@ -260,7 +260,7 @@ func ReuseState(path, sourceRoot, outDir, product, release, variant string, opti
 // prepared graph can be recovered after lunch or an interrupted analysis.
 func ForceReuseState(path, sourceRoot, outDir, product, release, variant string, options Options) (State, bool, error) {
 	if len(options.KeyValues) != 0 {
-		return State{}, false, fmt.Errorf("--force-reuse cannot be combined with product variable overrides")
+		return State{}, false, fmt.Errorf("--reuse-graph cannot be combined with product variable overrides")
 	}
 	state, err := LoadState(path)
 	if err != nil {
