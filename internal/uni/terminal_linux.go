@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -40,14 +41,54 @@ func makeCompactTerminal(file *os.File) (*compactTerminalState, error) {
 	}
 	configured := original
 	configured.Iflag &^= syscall.BRKINT | syscall.ICRNL | syscall.INLCR | syscall.IGNCR | syscall.IXON | syscall.IXOFF | syscall.ISTRIP
-	configured.Lflag &^= syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.IEXTEN
+	configured.Lflag &^= syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.IEXTEN | syscall.ISIG
 	configured.Cflag |= syscall.CS8
-	configured.Cc[syscall.VMIN] = 0
-	configured.Cc[syscall.VTIME] = 1
+	configured.Cc[syscall.VMIN] = 1
+	configured.Cc[syscall.VTIME] = 0
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), syscall.TCSETS, uintptr(unsafe.Pointer(&configured))); errno != 0 {
 		return nil, errno
 	}
 	return &compactTerminalState{fd: fd, original: original}, nil
+}
+
+type linuxPollFD struct {
+	fd      int32
+	events  int16
+	revents int16
+}
+
+const (
+	linuxPollIn   = 0x001
+	linuxPollErr  = 0x008
+	linuxPollHup  = 0x010
+	linuxPollNval = 0x020
+)
+
+func pollInputReadable(fd int, timeout time.Duration) (readable bool, closed bool, err error) {
+	pfd := linuxPollFD{fd: int32(fd), events: linuxPollIn}
+	ts := syscall.NsecToTimespec(timeout.Nanoseconds())
+	r1, _, errno := syscall.Syscall6(
+		syscall.SYS_PPOLL,
+		uintptr(unsafe.Pointer(&pfd)),
+		1,
+		uintptr(unsafe.Pointer(&ts)),
+		0,
+		0,
+		0,
+	)
+	if errno != 0 {
+		if errno == syscall.EINTR {
+			return false, false, nil
+		}
+		return false, false, errno
+	}
+	if r1 == 0 {
+		return false, false, nil
+	}
+	if pfd.revents&(linuxPollErr|linuxPollNval) != 0 {
+		return false, true, nil
+	}
+	return pfd.revents&linuxPollIn != 0, pfd.revents&linuxPollHup != 0, nil
 }
 
 func (state *compactTerminalState) restore() {
