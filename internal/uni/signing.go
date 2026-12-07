@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -63,6 +63,79 @@ func signingBuildOptions(options Options) (Options, error) {
 	options.BuildArgs = append(args, "target-files-package", "otatools")
 	options.Targets = []string{"target-files-package", "otatools"}
 	options.FullBuild = true
+	if options.PackageMode == "" {
+		options.PackageMode = packageModeOTA
+	}
+	return options, nil
+}
+
+var vendorPrivateKeyDirs = [][]string{
+	{"vendor", "lineage-priv", "keys"},
+	{"vendor", "uwu-priv", "keys"},
+}
+
+func locateVendorPrivateKeys(top string) (string, bool, error) {
+	for _, parts := range vendorPrivateKeyDirs {
+		candidate := filepath.Join(append([]string{top}, parts...)...)
+		info, err := os.Stat(candidate)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("inspect vendor private keys %s: %w", candidate, err)
+		}
+		if info.IsDir() {
+			return candidate, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func dropExactArgs(args []string, excluded ...string) []string {
+	skip := make(map[string]struct{}, len(excluded))
+	for _, item := range excluded {
+		skip[item] = struct{}{}
+	}
+	kept := make([]string, 0, len(args))
+	for _, arg := range args {
+		if _, drop := skip[arg]; !drop {
+			kept = append(kept, arg)
+		}
+	}
+	return kept
+}
+
+func applyVendorPrivateKeySigningPolicy(top string, options Options) (Options, error) {
+	if options.SignKeys == "" {
+		return options, nil
+	}
+	keysDir, found, err := locateVendorPrivateKeys(top)
+	if err != nil || !found {
+		return options, err
+	}
+	if options.SignCheck {
+		return options, fmt.Errorf("build-system private keys found at %s; --sign-check is disabled when build-system OTA signing is active", keysDir)
+	}
+
+	switch options.PackageMode {
+	case "", packageModeOTA:
+		options.BuildArgs = append(dropExactArgs(options.BuildArgs, "target-files-package", "otatools"), "otapackage")
+		options.Targets = []string{"otapackage"}
+		options.PackageMode = packageModeOTA
+		options.SignKeys = ""
+		options.SignConfig = ""
+		options.SignPath = ""
+		fmt.Printf("uni: detected %s; delegating OTA signing to build system\n", keysDir)
+	case packageModeBoth:
+		options.BuildArgs = append(options.BuildArgs, "otapackage")
+		options.Targets = append(options.Targets, "otapackage")
+		options.SkipOTASigning = true
+		fmt.Printf("uni: detected %s; delegating OTA signing to build system and signing fastboot package only\n", keysDir)
+	case packageModeFastboot:
+		return options, nil
+	default:
+		return options, fmt.Errorf("unknown package mode %q", options.PackageMode)
+	}
 	return options, nil
 }
 
@@ -365,6 +438,9 @@ func runSigning(ctx context.Context, top, outDir string, state State, options Op
 	for _, mode := range modes {
 		generateOTA = generateOTA || mode == packageModeOTA
 		generateFastboot = generateFastboot || mode == packageModeFastboot
+	}
+	if options.SkipOTASigning {
+		generateOTA = false
 	}
 	tools := signingToolPaths(top, outDir)
 	result, err := signTargetFiles(ctx, targetFiles, options.SignKeys, options.SignConfig, outputDir,

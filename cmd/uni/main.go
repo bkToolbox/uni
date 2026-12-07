@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -10,7 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/uwuAOSP/uwuCLI/internal/uni"
+	"github.com/bkToolbox/uni/internal/uni"
 )
 
 func main() {

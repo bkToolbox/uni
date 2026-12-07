@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -33,6 +33,9 @@ type Options struct {
 	DevAuto         bool
 	DevAutoSet      bool
 	Plan            bool
+	TUILang         string
+	TUIDisabled     bool
+	TUINoSidebar    bool
 	Help            bool
 	FullBuild       bool
 	Dist            bool
@@ -41,12 +44,15 @@ type Options struct {
 	AssumeExisting  bool
 	ForceReuse      bool
 	CleanLogs       bool
+	Install         bool
+	InstallTarget   string
 	InitSigningKeys string
 	SignKeys        string
 	SignConfig      string
 	SignPath        string
 	SignCheck       bool
 	PackageMode     string
+	SkipOTASigning  bool
 	Targets         []string
 }
 
@@ -72,6 +78,7 @@ func Usage() string {
 const usageEnglish = `Usage: uni [options] [targets...]
 
 Options:
+  --tui=MODE           Configure TUI: en (default), zh, off, no-sidebar (comma-separated)
   -j N, -jN            Run up to N jobs in parallel
   -k N, -kN            Keep going until N jobs fail; -k means no limit
   -l N, -lN            Start jobs only while load average is below N
@@ -84,6 +91,8 @@ Options:
   --debug              Write a detailed report to OUT_DIR (default)
   --no-debug           Disable the detailed report for this run
   --clean-logs         Remove build logs without touching build outputs
+  -i, --install        Install the single APK target after a successful build
+  -t, --target SERIAL  Select the Android device for --install
   --init-signing-keys=DIR  Generate release keys once outside the source tree
   --sign-keys=DIR      Build and sign an OTA with keys from DIR
   --sign-path=DIR      Write signed packages to DIR
@@ -112,6 +121,7 @@ Examples:
 const usageChinese = `用法: uni [选项] [目标...]
 
 选项:
+  --tui=模式           配置 TUI：en（默认）、zh、off、no-sidebar（可用逗号组合）
   -j N, -jN            最多并行执行 N 个任务
   -k N, -kN            失败 N 个任务后停止；-k 表示不限制
   -l N, -lN            系统负载低于 N 时才启动新任务
@@ -124,6 +134,8 @@ const usageChinese = `用法: uni [选项] [目标...]
   --debug              在 OUT_DIR 写入详细调试报告（默认开启）
   --no-debug           本次关闭详细调试报告
   --clean-logs         清理构建日志，不删除编译产物
+  -i, --install        单个 APK 目标构建成功后安装
+  -t, --target 序列号  指定 --install 使用的 Android 设备
   --init-signing-keys=目录  在源码树外一次性生成发布密钥
   --sign-keys=目录      使用目录中的密钥构建并签名 OTA
   --sign-path=目录      指定签名产物目录
@@ -192,6 +204,7 @@ func customValue(args []string, index *int, name string) (string, bool, error) {
 func normalizeSingleDashOptions(args []string) []string {
 	aliases := map[string]string{
 		"-batch-size":        "--batch-size",
+		"-tui":               "--tui",
 		"-static":            "--static",
 		"-plan":              "--plan",
 		"-trust-output":      "--trust-output",
@@ -281,6 +294,16 @@ func ParseOptions(args []string) (Options, error) {
 		case "--clean-logs":
 			options.CleanLogs = true
 			continue
+		case "-i", "--install":
+			options.Install = true
+			continue
+		case "-t":
+			serial, err := parseDeviceSerialArg(args, &i, "-t")
+			if err != nil {
+				return Options{}, err
+			}
+			options.InstallTarget = serial
+			continue
 		case "--sign-check":
 			options.SignCheck = true
 			continue
@@ -315,6 +338,22 @@ func ParseOptions(args []string) (Options, error) {
 			}
 			options.BuildArgs = append(options.BuildArgs, target)
 			options.Targets = append(options.Targets, target)
+			continue
+		}
+		if serial, matched, err := parseDeviceSerialFlag(args, &i, "--target"); matched {
+			if err != nil {
+				return Options{}, err
+			}
+			options.InstallTarget = serial
+			continue
+		}
+		if value, matched, err := customValue(args, &i, "--tui"); matched {
+			if err != nil {
+				return Options{}, err
+			}
+			if err := applyTUIOption(&options, value); err != nil {
+				return Options{}, err
+			}
 			continue
 		}
 		if value, matched, err := customValue(args, &i, "--batch-size"); matched {
@@ -468,6 +507,9 @@ func ParseOptions(args []string) (Options, error) {
 			}
 		}
 	}
+	if err := validateInstallOptions(options); err != nil {
+		return Options{}, err
+	}
 	expectedPackageTargets := 1
 	if options.PackageMode == packageModeBoth {
 		expectedPackageTargets = 2
@@ -604,4 +646,83 @@ func phaseArgs(options Options, targets []string, jobs int, dist bool) []string 
 		args = append(args, "dist")
 	}
 	return append(args, targets...)
+}
+
+func parseDeviceSerialArg(args []string, index *int, flagName string) (string, error) {
+	value, _, err := customValue(args, index, flagName)
+	if err != nil {
+		return "", err
+	}
+	serial := strings.TrimSpace(value)
+	if serial == "" || strings.HasPrefix(serial, "-") {
+		return "", fmt.Errorf("%s requires a device serial", flagName)
+	}
+	return serial, nil
+}
+
+func parseDeviceSerialFlag(args []string, index *int, flagName string) (string, bool, error) {
+	value, matched, err := customValue(args, index, flagName)
+	if !matched {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	serial := strings.TrimSpace(value)
+	if serial == "" || strings.HasPrefix(serial, "-") {
+		return "", true, fmt.Errorf("%s requires a device serial", flagName)
+	}
+	return serial, true, nil
+}
+
+func validateInstallOptions(options Options) error {
+	if !options.Install {
+		if options.InstallTarget != "" {
+			return fmt.Errorf("--target requires --install")
+		}
+		return nil
+	}
+	if len(options.Targets) != 1 {
+		return fmt.Errorf("--install requires a single explicit module target")
+	}
+	if options.Plan || options.FullBuild || options.PackageMode != "" ||
+		options.SignCheck || options.SignKeys != "" ||
+		options.CleanLogs || options.InitSigningKeys != "" {
+		return fmt.Errorf("--install only supports single-phase module builds")
+	}
+	return nil
+}
+
+func applyTUIOption(options *Options, raw string) error {
+	tokens := strings.Split(raw, ",")
+	applied := false
+	for _, token := range tokens {
+		part := strings.ToLower(strings.TrimSpace(token))
+		if part == "" {
+			continue
+		}
+		applied = true
+		switch part {
+		case "en", "english":
+			options.TUILang = "en"
+			options.TUIDisabled = false
+		case "zh", "zh-cn", "zh_cn", "cn", "chinese":
+			options.TUILang = "zh"
+			options.TUIDisabled = false
+		case "off", "none", "plain", "false", "0":
+			options.TUIDisabled = true
+		case "on", "true", "1":
+			options.TUIDisabled = false
+		case "no-sidebar", "nosidebar", "minimal":
+			options.TUINoSidebar = true
+		case "sidebar":
+			options.TUINoSidebar = false
+		default:
+			return fmt.Errorf("unsupported --tui value %q (supported: en, zh, off, no-sidebar)", part)
+		}
+	}
+	if !applied {
+		return fmt.Errorf("--tui requires a value (supported: en, zh, off, no-sidebar)")
+	}
+	return nil
 }

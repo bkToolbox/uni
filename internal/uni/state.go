@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -19,9 +19,7 @@ import (
 	"sync"
 )
 
-const stateVersion = 6
-
-const sourceFingerprintVersion = 2
+const stateVersion = 7
 
 const r8CacheVersion = 1
 
@@ -68,7 +66,9 @@ type State struct {
 	Dist              bool        `json:"dist"`
 	GraphFingerprint  string      `json:"graph_fingerprint"`
 	GraphFiles        []GraphFile `json:"graph_files"`
-	SourceFingerprint string      `json:"source_fingerprint,omitempty"`
+	// Kept for JSON compatibility with older state files; graph freshness is
+	// validated by Soong itself.
+	SourceFingerprint string `json:"source_fingerprint,omitempty"`
 }
 
 func SaveState(path string, state State) error {
@@ -154,91 +154,35 @@ func (state State) Validate(sourceRoot, outDir, product string) error {
 	return nil
 }
 
-func sourceGraphFile(relative, name string) bool {
-	if name == "Android.bp" || name == "Blueprints" || strings.HasSuffix(name, ".mk") {
-		return true
-	}
-	return strings.HasPrefix(relative, "build/soong/") ||
-		strings.HasPrefix(relative, "build/blueprint/")
-}
-
-func sourceGraphFingerprint(sourceRoot, outDir string) (string, int64, error) {
-	hash := sha256.New()
-	fmt.Fprintf(hash, "version\x00%d\n", sourceFingerprintVersion)
-	var newest int64
-	outDir = filepath.Clean(outDir)
-	err := filepath.WalkDir(sourceRoot, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		clean := filepath.Clean(path)
-		if entry.IsDir() {
-			if clean == outDir || entry.Name() == ".repo" || entry.Name() == ".git" ||
-				entry.Name() == ".codegraph" {
-				return filepath.SkipDir
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			relative, err := filepath.Rel(sourceRoot, clean)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(hash, "dir\x00%s\x00%d\n", filepath.ToSlash(relative), info.ModTime().UnixNano())
-			return nil
-		}
-		relative, err := filepath.Rel(sourceRoot, clean)
-		if err != nil || !sourceGraphFile(filepath.ToSlash(relative), entry.Name()) {
-			return err
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(hash, "%s\x00%d\x00%d\n", filepath.ToSlash(relative), info.Size(), info.ModTime().UnixNano())
-		if info.ModTime().UnixNano() > newest {
-			newest = info.ModTime().UnixNano()
-		}
-		return nil
-	})
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), newest, nil
-}
-
-func (state State) validateReusableGraph(sourceRoot, outDir, product string) (int64, error) {
+func (state State) validateReusableGraph(sourceRoot, outDir, product string) error {
 	if state.Version != stateVersion {
-		return 0, fmt.Errorf("unsupported state version %d", state.Version)
+		return fmt.Errorf("unsupported state version %d", state.Version)
 	}
 	if state.BuildDateTime == "" || state.BuildDateTimeFile == "" {
-		return 0, fmt.Errorf("state is missing build date information")
+		return fmt.Errorf("state is missing build date information")
 	}
 	if filepath.Clean(state.SourceRoot) != filepath.Clean(sourceRoot) ||
 		filepath.Clean(state.OutDir) != filepath.Clean(outDir) || state.TargetProduct != product {
-		return 0, fmt.Errorf("build identity changed")
+		return fmt.Errorf("build identity changed")
 	}
-	var oldest int64
+	hasReusableGraph := false
 	for _, expected := range state.GraphFiles {
 		if filepath.Clean(expected.Path) == filepath.Clean(state.BuildDateTimeFile) {
 			continue
 		}
+		hasReusableGraph = true
 		info, err := os.Stat(expected.Path)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if info.Size() != expected.Size || info.ModTime().UnixNano() != expected.ModTimeNano {
-			return 0, fmt.Errorf("build graph changed")
-		}
-		if oldest == 0 || info.ModTime().UnixNano() < oldest {
-			oldest = info.ModTime().UnixNano()
+			return fmt.Errorf("build graph changed")
 		}
 	}
-	if oldest == 0 {
-		return 0, fmt.Errorf("state has no reusable graph")
+	if !hasReusableGraph {
+		return fmt.Errorf("state has no reusable graph")
 	}
-	return oldest, nil
+	return nil
 }
 
 func currentNinjaTargets(options Options) []string {
@@ -246,6 +190,43 @@ func currentNinjaTargets(options Options) []string {
 		return []string{"droid"}
 	}
 	return append([]string(nil), options.Targets...)
+}
+
+func writeFileIfDifferent(path string, content []byte, perm os.FileMode) error {
+	existing, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(existing, content) {
+		return nil
+	}
+	return os.WriteFile(path, content, perm)
+}
+
+func refreshReusedGraphState(path string, state State, options Options, missingPrefix string) (State, error) {
+	state.NinjaArgs = currentNinjaTargets(options)
+	state.OriginalArgs = append([]string(nil), options.BuildArgs...)
+	state.Dist = options.Dist
+	state.SourceFingerprint = ""
+
+	for i := range state.GraphFiles {
+		info, err := os.Stat(state.GraphFiles[i].Path)
+		if err != nil {
+			if missingPrefix != "" {
+				return State{}, fmt.Errorf("%s: %w", missingPrefix, err)
+			}
+			return State{}, err
+		}
+		state.GraphFiles[i].Size = info.Size()
+		state.GraphFiles[i].ModTimeNano = info.ModTime().UnixNano()
+	}
+
+	fingerprint, err := graphFingerprint(state.GraphFiles)
+	if err != nil {
+		return State{}, err
+	}
+	state.GraphFingerprint = fingerprint
+	if err := SaveState(path, state); err != nil {
+		return State{}, err
+	}
+	return state, nil
 }
 
 func ReuseState(path, sourceRoot, outDir, product, release, variant string, options Options) (State, bool, error) {
@@ -259,53 +240,24 @@ func ReuseState(path, sourceRoot, outDir, product, release, variant string, opti
 		}
 		return State{}, false, err
 	}
-	oldest, err := state.validateReusableGraph(sourceRoot, outDir, product)
-	if err != nil || state.TargetRelease != release || state.BuildVariant != variant {
+	if err := state.validateReusableGraph(sourceRoot, outDir, product); err != nil ||
+		state.TargetRelease != release || state.BuildVariant != variant {
 		return State{}, false, nil
 	}
-	fingerprint, newest, err := sourceGraphFingerprint(sourceRoot, outDir)
+	// Preserve build_datetime file mtime when bytes match so Ninja does not
+	// invalidate edges depending on the build date file.
+	if err := writeFileIfDifferent(state.BuildDateTimeFile, []byte(state.BuildDateTime), 0666); err != nil {
+		return State{}, false, err
+	}
+	updated, err := refreshReusedGraphState(path, state, options, "")
 	if err != nil {
 		return State{}, false, err
 	}
-	if state.SourceFingerprint != "" {
-		if fingerprint != state.SourceFingerprint {
-			return State{}, false, nil
-		}
-	} else if newest > oldest {
-		return State{}, false, nil
-	}
-	buildDate := []byte(state.BuildDateTime + "\n")
-	current, readErr := os.ReadFile(state.BuildDateTimeFile)
-	if readErr != nil || !bytes.Equal(current, buildDate) {
-		if err := os.WriteFile(state.BuildDateTimeFile, buildDate, 0666); err != nil {
-			return State{}, false, err
-		}
-	}
-	state.NinjaArgs = currentNinjaTargets(options)
-	state.OriginalArgs = append([]string(nil), options.BuildArgs...)
-	state.Dist = options.Dist
-	state.SourceFingerprint = fingerprint
-	for index := range state.GraphFiles {
-		info, statErr := os.Stat(state.GraphFiles[index].Path)
-		if statErr != nil {
-			return State{}, false, statErr
-		}
-		state.GraphFiles[index].Size = info.Size()
-		state.GraphFiles[index].ModTimeNano = info.ModTime().UnixNano()
-	}
-	state.GraphFingerprint, err = graphFingerprint(state.GraphFiles)
-	if err != nil {
-		return State{}, false, err
-	}
-	if err := SaveState(path, state); err != nil {
-		return State{}, false, err
-	}
-	return state, true, nil
+	return updated, true, nil
 }
 
 // ForceReuseState skips freshness checks and refreshes graph metadata so a
-// prepared graph can be recovered after lunch or an interrupted analysis. It
-// retains the source fingerprint from the graph generation that was bypassed.
+// prepared graph can be recovered after lunch or an interrupted analysis.
 func ForceReuseState(path, sourceRoot, outDir, product, release, variant string, options Options) (State, bool, error) {
 	if len(options.KeyValues) != 0 {
 		return State{}, false, fmt.Errorf("--force-reuse cannot be combined with product variable overrides")
@@ -319,43 +271,15 @@ func ForceReuseState(path, sourceRoot, outDir, product, release, variant string,
 	}
 	if state.Version != stateVersion || state.BuildDateTime == "" || state.BuildDateTimeFile == "" ||
 		filepath.Clean(state.SourceRoot) != filepath.Clean(sourceRoot) ||
-		filepath.Clean(state.OutDir) != filepath.Clean(outDir) || state.TargetProduct != product {
+		filepath.Clean(state.OutDir) != filepath.Clean(outDir) || state.TargetProduct != product ||
+		state.TargetRelease != release || state.BuildVariant != variant {
 		return State{}, false, nil
 	}
-	if state.TargetRelease != release || state.BuildVariant != variant {
-		return State{}, false, nil
-	}
-	state.NinjaArgs = currentNinjaTargets(options)
-	state.OriginalArgs = append([]string(nil), options.BuildArgs...)
-	state.Dist = options.Dist
-	for index := range state.GraphFiles {
-		info, statErr := os.Stat(state.GraphFiles[index].Path)
-		if statErr != nil {
-			return State{}, false, fmt.Errorf("prepared graph file missing: %w", statErr)
-		}
-		state.GraphFiles[index].Size = info.Size()
-		state.GraphFiles[index].ModTimeNano = info.ModTime().UnixNano()
-	}
-	state.GraphFingerprint, err = graphFingerprint(state.GraphFiles)
+	updated, err := refreshReusedGraphState(path, state, options, "prepared graph file missing")
 	if err != nil {
 		return State{}, false, err
 	}
-	if err := SaveState(path, state); err != nil {
-		return State{}, false, err
-	}
-	return state, true, nil
-}
-
-func RecordSourceFingerprint(path, sourceRoot, outDir string, state State) (State, error) {
-	fingerprint, _, err := sourceGraphFingerprint(sourceRoot, outDir)
-	if err != nil {
-		return State{}, err
-	}
-	state.SourceFingerprint = fingerprint
-	if err := SaveState(path, state); err != nil {
-		return State{}, err
-	}
-	return state, nil
+	return updated, true, nil
 }
 
 func ProductTargets(state State) []string {

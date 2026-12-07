@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -58,7 +58,7 @@ func TestPrepareAssumeExistingExecutorPreservesExplicitBinary(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' 'assumeexisting, except API validation outputs'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	runner := &commandRunner{top: directory, phasedNinja: "runa", baseEnv: []string{"UNI_NINJA_BIN=" + binary}}
+	runner := &commandRunner{top: directory, phasedNinja: "ninja", baseEnv: []string{"UNI_NINJA_BIN=" + binary}}
 	selected, err := runner.prepareAssumeExistingExecutor(directory)
 	if err != nil || selected != binary {
 		t.Fatalf("selected executor = %q, error = %v", selected, err)
@@ -93,28 +93,6 @@ func TestEnsureAssumeExistingNinjaIntegration(t *testing.T) {
 	checkExecutorOptions(t, path)
 	checkAssumeExistingRunner(t, top, path)
 	checkNormalNinjaRunner(t, top, outDir, path)
-}
-
-func TestRunaAssumeExistingIntegration(t *testing.T) {
-	top := os.Getenv("UNI_TEST_TOP")
-	if top == "" {
-		t.Skip("UNI_TEST_TOP is not set")
-	}
-	path := os.Getenv("UNI_TEST_RUNA")
-	var err error
-	if path == "" {
-		path, err = resolveExecutorPath("runa", top)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyAssumeExistingNinja(path); err != nil {
-		t.Fatal(err)
-	}
-	checkAssumeExistingBehavior(t, path)
-	checkRuntimeAdmission(t, path)
-	checkExecutorOptions(t, path)
-	checkAssumeExistingRunner(t, top, path)
 }
 
 func checkAssumeExistingBehavior(t *testing.T, path string) {

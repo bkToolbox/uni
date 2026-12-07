@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -82,4 +82,46 @@ func (control *ninjaParallelismFile) close() {
 	if control != nil {
 		_ = os.RemoveAll(control.directory)
 	}
+}
+
+func resolveExecutorPath(executor, top string) (string, error) {
+	name := strings.TrimSpace(executor)
+	if name == "" {
+		name = "ninja"
+	}
+	if strings.ContainsRune(name, os.PathSeparator) {
+		info, err := os.Stat(name)
+		if err != nil {
+			return "", err
+		}
+		if info.IsDir() || info.Mode()&0111 == 0 {
+			return "", fmt.Errorf("executor %s is not executable", name)
+		}
+		return name, nil
+	}
+
+	var candidates []string
+	if top != "" {
+		switch strings.ToLower(name) {
+		case "n2":
+			candidates = append(candidates,
+				filepath.Join(top, "prebuilts", "build-tools", "linux_musl-x86", "bin", "n2"),
+				filepath.Join(top, "prebuilts", "build-tools", "linux-x86", "bin", "n2"),
+			)
+		case "siso":
+			candidates = append(candidates,
+				filepath.Join(top, "prebuilts", "siso", "linux-x86", "siso"),
+			)
+		case "ninja":
+			candidates = append(candidates,
+				filepath.Join(top, "prebuilts", "build-tools", "linux-x86", "bin", "ninja"),
+			)
+		}
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+			return candidate, nil
+		}
+	}
+	return exec.LookPath(name)
 }

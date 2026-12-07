@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -228,8 +228,8 @@ func checkExecutorOptions(t *testing.T, binary string) {
 	}
 }
 
-// Exercise Uni's environment/wrapper selection, the path that caused the
-// missing Runa socket when --assume-existing selected a different executor.
+// Exercise Uni's environment/executor selection when --assume-existing selects
+// a specific compatibility executor binary.
 func checkAssumeExistingRunner(t *testing.T, top, binary string) {
 	t.Helper()
 	directory := t.TempDir()
@@ -256,7 +256,7 @@ exec "$UNI_NINJA_BIN" -j2 -d assumeexisting $NINJA_EXTRA_ARGS
 	runner := &commandRunner{
 		top: directory, outDir: directory, soongUIPath: script,
 		baseEnv:        overrideEnvironment(os.Environ(), "NINJA_EXTRA_ARGS=-d explain"),
-		requestedNinja: "runa", phasedNinja: "runa", assumeExistingNinja: binary,
+		requestedNinja: "ninja", phasedNinja: "ninja", assumeExistingNinja: binary,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -267,16 +267,7 @@ exec "$UNI_NINJA_BIN" -j2 -d assumeexisting $NINJA_EXTRA_ARGS
 	if err != nil {
 		t.Fatal(err)
 	}
-	help, _ := exec.Command(binary, "--help").CombinedOutput()
-	if strings.Contains(string(help), "--control-socket") {
-		if !strings.Contains(string(executor), "ninja-wrapper") {
-			t.Fatalf("Runa wrapper was overwritten: %s", executor)
-		}
-		arguments, err := os.ReadFile(filepath.Join(directory, "arguments"))
-		if err != nil || !strings.HasPrefix(string(arguments), "--uni-ninja-mode\n-j3\n") {
-			t.Fatalf("executor ceiling did not reach Soong: %s %v", arguments, err)
-		}
-	} else if strings.TrimSpace(string(executor)) != binary {
+	if strings.TrimSpace(string(executor)) != binary {
 		t.Fatalf("unexpected native executor: %s", executor)
 	}
 	extra, err := os.ReadFile(filepath.Join(directory, "extra"))

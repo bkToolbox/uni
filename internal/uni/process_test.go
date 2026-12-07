@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -123,6 +123,27 @@ func TestPhasedNinjaExecutor(t *testing.T) {
 		if actual := phasedNinjaExecutor(requested); actual != expected {
 			t.Errorf("phasedNinjaExecutor(%q) = %q, want %q", requested, actual, expected)
 		}
+	}
+}
+
+func TestDefaultNinjaExecutorPreservesExplicitChoice(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested string
+		want      string
+	}{
+		{name: "empty preserves Soong default", requested: "", want: ""},
+		{name: "explicit Siso", requested: "siso", want: "siso"},
+		{name: "explicit n2", requested: "n2", want: "n2"},
+		{name: "explicit Ninja", requested: "ninja", want: "ninja"},
+		{name: "trimmed", requested: " n2 ", want: "n2"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := defaultNinjaExecutor(test.requested); got != test.want {
+				t.Fatalf("defaultNinjaExecutor(%q) = %q, want %q", test.requested, got, test.want)
+			}
+		})
 	}
 }
 

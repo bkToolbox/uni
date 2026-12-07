@@ -1,3 +1,3 @@
-module github.com/uwuAOSP/uwuCLI
+module github.com/bkToolbox/uni
 
-go 1.24
+go 1.25.0

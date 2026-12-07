@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -19,7 +19,7 @@ type adaptiveParallelism struct {
 	limit         int
 	boostAllowed  bool
 	pressure      memoryPressureGuard
-	ramp          runaParallelismRamp
+	ramp          parallelismRamp
 	nextChange    time.Time
 }
 
@@ -30,7 +30,7 @@ type parallelismChange struct {
 }
 
 func (state *adaptiveParallelism) observe(ctx context.Context, now time.Time,
-	memory MemorySnapshot, fullAvg10 float64, swap swapRates, linkerHeavy bool,
+	memory MemorySnapshot, fullAvg10 float64, swap swapThroughput, linkerHeavy bool,
 	control parallelismControl) parallelismChange {
 	change := parallelismChange{previous: state.jobs, jobs: state.jobs}
 	pressured := state.pressure.observe(now, memory, fullAvg10, swap, linkerHeavy)
@@ -56,7 +56,7 @@ func (state *adaptiveParallelism) observe(ctx context.Context, now time.Time,
 		}
 		recoveryLimit := state.limit
 		if recoveryLimit <= 0 {
-			recoveryLimit = runaParallelismCeiling(state.ceiling)
+			recoveryLimit = adaptiveParallelismCeiling(state.ceiling)
 		}
 		if state.jobs < state.ceiling || !state.boostAllowed {
 			recoveryLimit = min(recoveryLimit, state.ceiling)
@@ -65,7 +65,7 @@ func (state *adaptiveParallelism) observe(ctx context.Context, now time.Time,
 			state.ramp.reset()
 			return change
 		}
-		next, _, increase := state.ramp.observe(now, memory, fullAvg10, swap, state.jobs, state.ceiling)
+		next, _, increase := state.ramp.step(now, memory, fullAvg10, swap, state.jobs, state.ceiling)
 		if !increase {
 			return change
 		}

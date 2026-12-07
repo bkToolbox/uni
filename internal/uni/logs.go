@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -72,7 +72,7 @@ func pruneDebugReports(outDir string, keep int) (logCleanup, error) {
 }
 
 func pruneOutputLogs(outDir string, keep int) (logCleanup, error) {
-	return pruneLogs(outDir, "uwuCli-output_*.log", keep)
+	return pruneLogs(outDir, "uni-output_*.log", keep)
 }
 
 func pruneLogs(outDir, pattern string, keep int) (logCleanup, error) {
@@ -94,6 +94,7 @@ func cleanBuildLogs(outDir string) (logCleanup, error) {
 	patterns := []string{
 		"uwuCli-debug-report_*.log",
 		"uwuCli-output_*.log",
+		"uni-output_*.log",
 		"verbose.log*",
 		"error.log*",
 		"soong.log*",

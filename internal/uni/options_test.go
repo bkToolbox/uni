@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -51,6 +51,68 @@ func TestParseOptionsModuleBuild(t *testing.T) {
 	}
 	if !reflect.DeepEqual(options.Targets, []string{"SystemUI"}) {
 		t.Fatalf("unexpected targets: %v", options.Targets)
+	}
+}
+
+func TestParseOptionsInstallFlags(t *testing.T) {
+	validCases := []struct {
+		args       []string
+		wantSerial string
+	}{
+		{args: []string{"-i", "SystemUI"}},
+		{args: []string{"--install", "SystemUI"}},
+		{args: []string{"-t", "emulator-5554", "-i", "SystemUI"}, wantSerial: "emulator-5554"},
+		{args: []string{"--target=emulator-5554", "--install", "SystemUI"}, wantSerial: "emulator-5554"},
+	}
+	for _, tc := range validCases {
+		got, err := ParseOptions(tc.args)
+		if err != nil {
+			t.Fatalf("ParseOptions(%v): %v", tc.args, err)
+		}
+		if !got.Install || got.InstallTarget != tc.wantSerial ||
+			!reflect.DeepEqual(got.Targets, []string{"SystemUI"}) ||
+			!reflect.DeepEqual(got.BuildArgs, []string{"SystemUI"}) {
+			t.Fatalf("ParseOptions(%v) = %+v", tc.args, got)
+		}
+	}
+
+	invalidCases := [][]string{
+		{"--install"},
+		{"--install", "SystemUI", "Launcher3QuickStep"},
+		{"--install", "droid"},
+		{"--install", "--plan", "SystemUI"},
+		{"--install", "uwu"},
+		{"--target", "emulator-5554", "SystemUI"},
+		{"--install", "-t"},
+	}
+	for _, args := range invalidCases {
+		if _, err := ParseOptions(args); err == nil {
+			t.Fatalf("expected ParseOptions(%v) to fail", args)
+		}
+	}
+}
+
+func TestParseOptionsTUI(t *testing.T) {
+	opts, err := ParseOptions([]string{"--tui=zh,no-sidebar", "SystemUI"})
+	if err != nil {
+		t.Fatalf("ParseOptions(--tui=zh,no-sidebar SystemUI): %v", err)
+	}
+	if opts.TUILang != "zh" || !opts.TUINoSidebar || opts.TUIDisabled {
+		t.Fatalf("unexpected TUI options: %+v", opts)
+	}
+
+	opts, err = ParseOptions([]string{"--tui", "off", "SystemUI"})
+	if err != nil || !opts.TUIDisabled {
+		t.Fatalf("expected --tui off to disable TUI: opts=%+v err=%v", opts, err)
+	}
+
+	for _, bad := range [][]string{
+		{"--tui"},
+		{"--tui=invalid"},
+	} {
+		if _, err := ParseOptions(bad); err == nil {
+			t.Fatalf("expected ParseOptions(%v) to fail", bad)
+		}
 	}
 }
 

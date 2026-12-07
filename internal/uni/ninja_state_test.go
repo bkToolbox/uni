@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -36,6 +36,7 @@ func TestAPINinjaOutput(t *testing.T) {
 		{"out/soong/.intermediates/packages/providers/MediaProvider/pdf/framework-v/generated_api.txt", true},
 		{"out/soong/.intermediates/packages/providers/MediaProvider/pdf/framework-v/generated_removed.txt", true},
 		{"out/soong/.intermediates/packages/services/Car/car-lib/android_common/everything/check_current_api.timestamp", true},
+		{"out/soong/.intermediates/frameworks/base/api/api-stubs-docs-non-updatable/android_common/metalava.sbox.textproto", false},
 		{"out/soong/.intermediates/packages/apps/Settings/Settings-core/kotlin/Settings.jar", false},
 		{"out/target/product/device/system/api/foo", false},
 	} {
@@ -43,6 +44,89 @@ func TestAPINinjaOutput(t *testing.T) {
 			t.Errorf("apiNinjaOutput(%q) = %t, want %t", test.path, got, test.want)
 		}
 	}
+}
+
+func writeTestArtifact(t *testing.T, root, relPath, content string) os.FileInfo {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+func TestRestatAPIArtifactRecoveryPipeline(t *testing.T) {
+	outDir := t.TempDir()
+	restatCases := []string{
+		"out/soong/.intermediates/frameworks/base/api/api-stubs-docs-non-updatable/android_common/everything/api-stubs-docs-non-updatable_api.txt",
+		"out/soong/.intermediates/packages/modules/Bluetooth/framework/framework-bluetooth.stubs.source/android_common/exportable/framework-bluetooth.stubs.source_api.txt",
+		"out/soong/.intermediates/packages/modules/Bluetooth/framework/framework-bluetooth.stubs.source/android_common/exportable/framework-bluetooth.stubs.source-stubs.srcjar",
+		"out/soong/.intermediates/frameworks/base/api/api-stubs-docs-non-updatable/android_common/exportable/api-stubs-docs-non-updatable_annotations.zip",
+	}
+	nonRestat := "out/ordinary-output.txt"
+
+	var entries []string
+	for i, rel := range restatCases {
+		info := writeTestArtifact(t, outDir, rel, "stable")
+		logged := info.ModTime().Add(time.Second).UnixNano()
+		entries = append(entries, fmt.Sprintf("%d\t%d\t%d\t%s\thash", i+1, i+2, logged, rel))
+	}
+	nonRestatInfo := writeTestArtifact(t, outDir, nonRestat, "plain")
+	entries = append(entries, fmt.Sprintf("9\t10\t%d\t%s\thash", nonRestatInfo.ModTime().Add(time.Second).UnixNano(), nonRestat))
+
+	logData, err := readNinjaLog(writeTestNinjaLog(t, outDir, entries...))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	byOutputs := filterNinjaLogByOutputs(logData, outDir)
+	if _, kept := byOutputs.lines[nonRestat]; kept {
+		t.Fatal("non-restat output with older disk mtime should have been dropped")
+	}
+	for _, rel := range restatCases {
+		if _, kept := byOutputs.lines[rel]; !kept {
+			t.Errorf("filterNinjaLogByOutputs dropped restat artifact %q", rel)
+		}
+	}
+
+	byInterrupted := filterNinjaLogByInterruptedOutputs(byOutputs, outDir)
+	byAPI := filterNinjaLogByAPIOutputs(byInterrupted, outDir, false)
+	for _, rel := range restatCases {
+		if _, kept := byAPI.lines[rel]; !kept {
+			t.Errorf("recovery pipeline dropped restat artifact %q", rel)
+		}
+	}
+}
+
+func TestAPIOutputNewerThanLogEntryIsDropped(t *testing.T) {
+	outDir := t.TempDir()
+	rel := "out/soong/.intermediates/frameworks/base/api/api-stubs-docs-non-updatable/android_common/everything/api-stubs-docs-non-updatable_api.txt"
+	info := writeTestArtifact(t, outDir, rel, "modified")
+	olderLogged := info.ModTime().Add(-time.Second).UnixNano()
+
+	logData, err := readNinjaLog(writeTestNinjaLog(t, outDir, fmt.Sprintf("1\t2\t%d\t%s\thash", olderLogged, rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filtered := filterNinjaLogByAPIOutputs(logData, outDir, false); len(filtered.lines) != 0 {
+		t.Fatalf("expected API output newer than log to be dropped, got %v", filtered.lines)
+	}
+}
+
+func writeTestNinjaLog(t *testing.T, outDir string, entries ...string) string {
+	t.Helper()
+	path := filepath.Join(outDir, ".test-ninja-log")
+	if err := os.WriteFile(path, []byte(testNinjaLog(entries...)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestMergeNinjaLogKeepsLatestEntries(t *testing.T) {
@@ -457,7 +541,7 @@ func TestTrustedRecoveryDiscardsAPIOutputsWhenSnapshotDiffers(t *testing.T) {
 	}
 }
 
-func TestInitialRecoveryValidatesWithoutTrust(t *testing.T) {
+func TestInitialRecoveryPreservesCurrentLog(t *testing.T) {
 	outDir := t.TempDir()
 	outputPath := filepath.Join(outDir, "output")
 	if err := os.WriteFile(outputPath, []byte("complete\n"), 0644); err != nil {
@@ -486,8 +570,8 @@ func TestInitialRecoveryValidatesWithoutTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recovered.lines) != 0 {
-		t.Fatalf("untrusted initial recovery retained invalid progress: %v", recovered.lines)
+	if len(recovered.lines) != 1 {
+		t.Fatalf("initial recovery discarded current progress: %v", recovered.lines)
 	}
 }
 

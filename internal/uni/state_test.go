@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -22,6 +22,9 @@ func TestLoadSoongStateProtocolFixture(t *testing.T) {
 		t.Fatal("cannot locate test source")
 	}
 	fixture := filepath.Join(filepath.Dir(sourceFile), "..", "..", "..", "build", "soong", "ui", "build", "testdata", "uni_state_v7.json")
+	if _, err := os.Stat(fixture); errors.Is(err, os.ErrNotExist) {
+		t.Skipf("external Soong fixture %s not present in standalone repo", fixture)
+	}
 	state, err := LoadState(fixture)
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +71,15 @@ func TestProductTargetsAndStableShuffle(t *testing.T) {
 	second := StableShuffle(targets, "uwu_nabu")
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("shuffle is not stable: %v != %v", first, second)
+	}
+}
+
+func TestCurrentNinjaTargetsDefaultAndExplicit(t *testing.T) {
+	if got := currentNinjaTargets(Options{}); !reflect.DeepEqual(got, []string{"droid"}) {
+		t.Fatalf("default targets = %v, want [droid]", got)
+	}
+	if got := currentNinjaTargets(Options{Targets: []string{"SystemUI"}}); !reflect.DeepEqual(got, []string{"SystemUI"}) {
+		t.Fatalf("explicit targets = %v, want [SystemUI]", got)
 	}
 }
 
@@ -451,12 +463,28 @@ func TestReuseStateChangesTargetAndRestoresBuildDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != "123\n" {
+	if string(data) != "123" {
 		t.Fatalf("build date was not restored: %q", data)
+	}
+	beforeInfo, err := os.Stat(buildDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, reusedAgain, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug",
+		Options{Targets: []string{"otapackage"}, BuildArgs: []string{"otapackage"}})
+	if err != nil || !reusedAgain {
+		t.Fatalf("second ReuseState failed: reused=%t err=%v", reusedAgain, err)
+	}
+	afterInfo, err := os.Stat(buildDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("build date mtime changed despite identical bytes: %v -> %v", beforeInfo.ModTime(), afterInfo.ModTime())
 	}
 }
 
-func TestReuseStateRejectsGraphSourceChange(t *testing.T) {
+func TestReuseStateClearsLegacySourceFingerprint(t *testing.T) {
 	directory := t.TempDir()
 	outDir := filepath.Join(directory, "out")
 	if err := os.MkdirAll(outDir, 0700); err != nil {
@@ -487,16 +515,19 @@ func TestReuseStateRejectsGraphSourceChange(t *testing.T) {
 	if err := SaveState(statePath, state); err != nil {
 		t.Fatal(err)
 	}
-	_, reused, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{})
+	got, ok, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reused {
-		t.Fatal("changed source graph was reused")
+	if !ok {
+		t.Fatal("expected ReuseState to ignore legacy source fingerprint")
+	}
+	if got.SourceFingerprint != "" {
+		t.Fatalf("expected legacy source fingerprint to be cleared, got %q", got.SourceFingerprint)
 	}
 }
 
-func TestReuseStateRejectsNewGlobSource(t *testing.T) {
+func TestReuseStateIgnoresAddedSourceFiles(t *testing.T) {
 	directory := t.TempDir()
 	outDir := filepath.Join(directory, "out")
 	sourceDir := filepath.Join(directory, "module", "src")
@@ -525,10 +556,6 @@ func TestReuseStateRejectsNewGlobSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fingerprint, _, err := sourceGraphFingerprint(directory, outDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	statePath := filepath.Join(outDir, "state.json")
 	state := State{
 		Version: stateVersion, SourceRoot: directory, OutDir: outDir,
@@ -538,7 +565,6 @@ func TestReuseStateRejectsNewGlobSource(t *testing.T) {
 			{Path: graph, Size: graphInfo.Size(), ModTimeNano: graphInfo.ModTime().UnixNano()},
 			{Path: buildDate, Size: dateInfo.Size(), ModTimeNano: dateInfo.ModTime().UnixNano()},
 		},
-		SourceFingerprint: fingerprint,
 	}
 	if err := SaveState(statePath, state); err != nil {
 		t.Fatal(err)
@@ -547,16 +573,16 @@ func TestReuseStateRejectsNewGlobSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sourceDir, "NewSource.kt"), []byte("class NewSource\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, reused, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{})
+	_, ok, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reused {
-		t.Fatal("graph containing a stale glob result was reused")
+	if !ok {
+		t.Fatal("adding source files should not invalidate graph reuse")
 	}
 }
 
-func TestForceReuseStateDoesNotValidateChangedSources(t *testing.T) {
+func TestForceAndNormalReuseClearLegacyFingerprint(t *testing.T) {
 	directory := t.TempDir()
 	outDir := filepath.Join(directory, "out")
 	sourceDir := filepath.Join(directory, "module", "src")
@@ -593,30 +619,26 @@ func TestForceReuseStateDoesNotValidateChangedSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceFingerprint, _, err := sourceGraphFingerprint(directory, outDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	statePath := filepath.Join(outDir, "state.json")
 	state := State{Version: stateVersion, SourceRoot: directory, OutDir: outDir,
 		TargetProduct: "uwu_test", TargetRelease: "cp2a", BuildVariant: "userdebug",
 		BuildDateTime: "123", BuildDateTimeFile: buildDate, GraphFiles: files,
-		GraphFingerprint: fingerprint, SourceFingerprint: sourceFingerprint}
+		GraphFingerprint: fingerprint, SourceFingerprint: "legacy"}
 	if err := SaveState(statePath, state); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(sourceDir, "NewSource.kt"), []byte("class NewSource\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	reusedState, reused, err := ForceReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{})
+	forced, ok, err := ForceReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reused || reusedState.SourceFingerprint != sourceFingerprint {
-		t.Fatalf("forced reuse changed the graph source fingerprint: reused=%t fingerprint=%q", reused, reusedState.SourceFingerprint)
+	if !ok || forced.SourceFingerprint != "" {
+		t.Fatalf("ForceReuseState did not clear legacy fingerprint: ok=%t fp=%q", ok, forced.SourceFingerprint)
 	}
-	if _, reused, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{}); err != nil || reused {
-		t.Fatalf("normal reuse accepted sources bypassed by forced reuse: reused=%t err=%v", reused, err)
+	if _, ok, err := ReuseState(statePath, directory, outDir, "uwu_test", "cp2a", "userdebug", Options{}); err != nil || !ok {
+		t.Fatalf("subsequent ReuseState failed: ok=%t err=%v", ok, err)
 	}
 }
 

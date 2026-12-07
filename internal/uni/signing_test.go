@@ -1,4 +1,4 @@
-// Copyright (C) 2026 The uwuAOSP Project
+// Copyright (C) 2026 The bkToolbox Project
 // SPDX-License-Identifier: Apache-2.0
 
 package uni
@@ -265,7 +265,8 @@ func TestSigningBuildOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !options.FullBuild || !strings.Contains(strings.Join(options.BuildArgs, " "), "target-files-package otatools") ||
+	if !options.FullBuild || options.PackageMode != packageModeOTA ||
+		!strings.Contains(strings.Join(options.BuildArgs, " "), "target-files-package otatools") ||
 		strings.Contains(strings.Join(options.BuildArgs, " "), "otapackage") {
 		t.Fatalf("unexpected signing build options: %+v", options)
 	}
@@ -298,6 +299,71 @@ func TestSigningBuildOptions(t *testing.T) {
 	} {
 		if _, err := ParseOptions(args); err == nil {
 			t.Fatalf("unsafe signing options accepted: %v", args)
+		}
+	}
+}
+
+func TestVendorPrivateKeySigningDelegation(t *testing.T) {
+	for _, keyRel := range [][]string{
+		{"vendor", "lineage-priv", "keys"},
+		{"vendor", "uwu-priv", "keys"},
+	} {
+		top := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(append([]string{top}, keyRel...)...), 0755); err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name        string
+			in          Options
+			wantArgs    []string
+			wantTargets []string
+			wantKeys    string
+			wantSkipOTA bool
+			expectErr   bool
+		}{
+			{
+				name:        "ota delegates entirely",
+				in:          Options{SignKeys: "ext", BuildArgs: []string{"-j18", "target-files-package", "otatools"}, Targets: []string{"target-files-package", "otatools"}, PackageMode: packageModeOTA},
+				wantArgs:    []string{"-j18", "otapackage"},
+				wantTargets: []string{"otapackage"},
+			},
+			{
+				name:        "both delegates ota only",
+				in:          Options{SignKeys: "ext", BuildArgs: []string{"target-files-package", "otatools"}, Targets: []string{"target-files-package", "otatools"}, PackageMode: packageModeBoth},
+				wantArgs:    []string{"target-files-package", "otatools", "otapackage"},
+				wantTargets: []string{"target-files-package", "otatools", "otapackage"},
+				wantKeys:    "ext",
+				wantSkipOTA: true,
+			},
+			{
+				name:        "fastboot stays external",
+				in:          Options{SignKeys: "ext", BuildArgs: []string{"target-files-package", "otatools"}, Targets: []string{"target-files-package", "otatools"}, PackageMode: packageModeFastboot},
+				wantArgs:    []string{"target-files-package", "otatools"},
+				wantTargets: []string{"target-files-package", "otatools"},
+				wantKeys:    "ext",
+			},
+			{
+				name:      "sign-check rejected",
+				in:        Options{SignKeys: "ext", SignCheck: true},
+				expectErr: true,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(filepath.Join(keyRel...)+"/"+tc.name, func(t *testing.T) {
+				got, err := applyVendorPrivateKeySigningPolicy(top, tc.in)
+				if (err != nil) != tc.expectErr {
+					t.Fatalf("err=%v, expectErr=%t", err, tc.expectErr)
+				}
+				if err != nil {
+					return
+				}
+				if !reflect.DeepEqual(got.BuildArgs, tc.wantArgs) ||
+					!reflect.DeepEqual(got.Targets, tc.wantTargets) ||
+					got.SignKeys != tc.wantKeys ||
+					got.SkipOTASigning != tc.wantSkipOTA {
+					t.Fatalf("unexpected options: %+v", got)
+				}
+			})
 		}
 	}
 }
