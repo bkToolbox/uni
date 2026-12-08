@@ -558,6 +558,20 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 	}
 	environment := overrideEnvironment(runner.baseEnv, overrides...)
 	cmd.Env = environment
+	if tui != nil {
+		backend, _ := environmentValue(environment, "SOONG_NINJA")
+		if backend == "" {
+			if runner.forceLocalNinja {
+				backend = runner.phasedNinja
+			} else {
+				backend = runner.requestedNinja
+			}
+		}
+		if backend == "" {
+			backend = "siso"
+		}
+		tui.setBackendLabel(backend)
+	}
 
 	recoveryMarked := false
 	if mode == "--uni-ninja-mode" {

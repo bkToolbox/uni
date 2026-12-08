@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -154,7 +155,7 @@ func usageHeatColor(ratio float64) string {
 
 var (
 	spinnerFrames      = []string{"|", "/", "-", `\`}
-	ansiEscapePattern  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiEscapePattern  = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 	soongProgressRegex = regexp.MustCompile(`^\[\s*(\d+)%\s+(\d+)/(\d+)(?:\s+([^\]]+?)\s+remaining)?\]\s*(.*)$`)
 )
 
@@ -350,7 +351,8 @@ func compactColorEnabled(env []string) bool {
 type compactTUIContextKey struct{}
 
 type compactTUI struct {
-	mu sync.Mutex
+	mu       sync.Mutex
+	renderMu sync.Mutex
 
 	input    *os.File
 	terminal *os.File
@@ -426,9 +428,6 @@ func newCompactTUIWithOptions(input, terminal *os.File, options Options) *compac
 	msgs := compactMessagesForLocale(chinese)
 	env := os.Environ()
 	backend := strings.TrimSpace(os.Getenv("SOONG_NINJA"))
-	if backend == "" {
-		backend = "siso"
-	}
 
 	tui := &compactTUI{
 		input:        input,
@@ -640,6 +639,19 @@ func (t *compactTUI) updateParallelism(jobs int) {
 	}
 }
 
+func (t *compactTUI) setBackendLabel(label string) {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.backendLabel != label {
+		t.backendLabel = label
+		t.dirty = true
+	}
+}
+
 func (t *compactTUI) updateTelemetry(sample TelemetrySample) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -680,12 +692,23 @@ func (t *compactTUI) updateTelemetry(sample TelemetrySample) {
 
 func sanitizeCompactLine(line string) string {
 	cleaned := ansiEscapePattern.ReplaceAllString(line, "")
-	cleaned = strings.ReplaceAll(cleaned, "\r", "")
+	cleaned = strings.TrimRight(cleaned, "\r\n")
+	if idx := strings.LastIndexByte(cleaned, '\r'); idx >= 0 {
+		for idx >= 0 {
+			tail := strings.TrimSpace(cleaned[idx+1:])
+			if tail != "" {
+				cleaned = cleaned[idx+1:]
+				break
+			}
+			cleaned = cleaned[:idx]
+			idx = strings.LastIndexByte(cleaned, '\r')
+		}
+	}
 	cleaned = strings.ReplaceAll(cleaned, "\t", "  ")
 	var b strings.Builder
 	b.Grow(len(cleaned))
 	for _, r := range cleaned {
-		if r == '\n' || !unicode.IsControl(r) {
+		if !unicode.IsControl(r) {
 			b.WriteRune(r)
 		}
 	}
@@ -713,6 +736,16 @@ func parseSoongLine(line string) (percent, done, total int, ok bool, eta, desc s
 }
 
 func (t *compactTUI) consume(line string) {
+	if strings.ContainsRune(line, '\n') {
+		for _, part := range strings.Split(line, "\n") {
+			t.consumeSingleLine(part)
+		}
+		return
+	}
+	t.consumeSingleLine(line)
+}
+
+func (t *compactTUI) consumeSingleLine(line string) {
 	plain := sanitizeCompactLine(line)
 	if strings.TrimSpace(plain) == "" {
 		return
@@ -808,7 +841,7 @@ func compactMemory(bytes int64) string {
 }
 
 func compactRuneWidth(r rune) int {
-	if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+	if r == 0 || unicode.IsControl(r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
 		return 0
 	}
 	if r >= 0x1100 && (r <= 0x115f ||
@@ -861,10 +894,49 @@ func truncateCompactLine(line string, width int) string {
 
 func padDisplayRight(s string, width int) string {
 	w := compactTextWidth(s)
+	if w > width {
+		s = truncateStyledLine(s, width)
+		w = compactTextWidth(s)
+	}
 	if w >= width {
 		return s
 	}
 	return s + strings.Repeat(" ", width-w)
+}
+
+func truncateStyledLine(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if compactTextWidth(s) <= width {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	used := 0
+	hasANSI := false
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' {
+			if loc := ansiEscapePattern.FindStringIndex(s[i:]); loc != nil && loc[0] == 0 {
+				b.WriteString(s[i : i+loc[1]])
+				hasANSI = true
+				i += loc[1]
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		rw := compactRuneWidth(r)
+		if used+rw > width {
+			break
+		}
+		b.WriteString(s[i : i+size])
+		used += rw
+		i += size
+	}
+	if hasANSI {
+		b.WriteString(ansiReset)
+	}
+	return b.String()
 }
 
 func (t *compactTUI) styleLogLine(line string, width int) string {
@@ -912,7 +984,7 @@ func (t *compactTUI) sidebarLinesLocked(width, height int) []string {
 	var lines []string
 	add := func(s string) {
 		if len(lines) < height {
-			lines = append(lines, s)
+			lines = append(lines, truncateStyledLine(s, width))
 		}
 	}
 	kv := func(label, value, valueColor string) string {
@@ -1085,14 +1157,24 @@ func (t *compactTUI) sidebarLinesLocked(width, height int) []string {
 			})
 		}
 	}
-	if len(cells) > 0 {
+		if len(cells) > 0 {
 		add("")
 		add(t.styled(ansiBold+ansiYellow, t.messages.workers))
 		colWidth := max(width/2, 8)
 		for i := 0; i < len(cells); i += 2 {
 			if i+1 < len(cells) {
-				gap := max(colWidth-compactTextWidth(cells[i].raw), 2)
-				add(cells[i].styled + strings.Repeat(" ", gap) + cells[i+1].styled)
+				leftW := compactTextWidth(cells[i].raw)
+				rightW := compactTextWidth(cells[i+1].raw)
+				gap := max(colWidth-leftW, 2)
+				if leftW+gap+rightW > width {
+					gap = width - leftW - rightW
+				}
+				if gap >= 1 {
+					add(cells[i].styled + strings.Repeat(" ", gap) + cells[i+1].styled)
+				} else {
+					add(cells[i].styled)
+					add(cells[i+1].styled)
+				}
 			} else {
 				add(cells[i].styled)
 			}
@@ -1257,7 +1339,7 @@ func (t *compactTUI) writeClipboard(text string) {
 	}
 	if t.terminal != nil {
 		encoded := base64.StdEncoding.EncodeToString([]byte(text))
-		_, _ = io.WriteString(t.terminal, "\x1b]52;c;"+encoded+"\x07")
+		t.writeTerminal("\x1b]52;c;" + encoded + "\x07")
 	}
 	go func(payload string) {
 		for _, candidate := range [][]string{
@@ -1461,7 +1543,7 @@ func (t *compactTUI) frame(force bool) string {
 		}
 		sideText := ""
 		if row < len(sideLines) {
-			sideText = sideLines[row]
+			sideText = truncateStyledLine(sideLines[row], sideWidth)
 		}
 		glyph := "│"
 		if bodyHeight >= 3 {
@@ -1485,6 +1567,15 @@ func (t *compactTUI) frame(force bool) string {
 	return strings.Join(page, "\n")
 }
 
+func (t *compactTUI) writeTerminal(s string) {
+	if t.terminal == nil || s == "" {
+		return
+	}
+	t.renderMu.Lock()
+	defer t.renderMu.Unlock()
+	_, _ = io.WriteString(t.terminal, s)
+}
+
 func (t *compactTUI) render(force bool) {
 	if t.terminal == nil {
 		return
@@ -1500,23 +1591,32 @@ func (t *compactTUI) render(force bool) {
 	if content == "" {
 		return
 	}
+	t.mu.Lock()
+	maxRows := max(int(t.terminalSize.rows), 1)
+	t.mu.Unlock()
+
 	rows := strings.Split(content, "\n")
-	var out strings.Builder
-	out.WriteString("\x1b[?25l\x1b[H")
-	for i, row := range rows {
-		if i > 0 {
-			out.WriteByte('\n')
-		}
-		out.WriteString("\x1b[2K")
-		out.WriteString(row)
+	if len(rows) > maxRows {
+		rows = rows[:maxRows]
 	}
-	out.WriteString("\x1b[J")
-	_, _ = io.WriteString(t.terminal, out.String())
+	var out strings.Builder
+	out.Grow(len(content) + len(rows)*16 + 32)
+	out.WriteString("\x1b[?2026h\x1b[?25l")
+	for i, row := range rows {
+		fmt.Fprintf(&out, "\x1b[%d;1H\x1b[2K", i+1)
+		out.WriteString(row)
+		out.WriteString(ansiReset)
+	}
+	if len(rows) < maxRows {
+		fmt.Fprintf(&out, "\x1b[%d;1H\x1b[J", len(rows)+1)
+	}
+	out.WriteString("\x1b[?2026l")
+	t.writeTerminal(out.String())
 }
 
 func (t *compactTUI) start() {
 	if t.terminal != nil {
-		_, _ = io.WriteString(t.terminal, "\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l"+mouseEnableSeq)
+		t.writeTerminal("\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l" + mouseEnableSeq)
 	}
 	t.render(true)
 	go t.runLoop()
@@ -1536,7 +1636,11 @@ func (t *compactTUI) runLoop() {
 			return
 		case <-ticker.C:
 			ticks++
+			size := compactTerminalSize(t.terminal)
 			t.mu.Lock()
+			if size != t.terminalSize {
+				t.dirty = true
+			}
 			if t.copyNotice != "" && !time.Now().Before(t.copyNoticeEnd) {
 				t.copyNotice = ""
 				t.dirty = true
@@ -1563,7 +1667,7 @@ func (t *compactTUI) close() {
 	})
 	<-t.doneCh
 	if t.terminal != nil {
-		_, _ = io.WriteString(t.terminal, mouseDisableSeq+"\x1b[?25h\x1b[?1049l")
+		t.writeTerminal("\x1b[?2026l" + mouseDisableSeq + "\x1b[?25h\x1b[?1049l")
 	}
 }
 
@@ -1638,9 +1742,9 @@ func (t *compactTUI) toggleCopyMode() {
 	t.mu.Unlock()
 	if t.terminal != nil {
 		if copyMode {
-			_, _ = io.WriteString(t.terminal, mouseDisableSeq)
+			t.writeTerminal(mouseDisableSeq)
 		} else {
-			_, _ = io.WriteString(t.terminal, mouseEnableSeq)
+			t.writeTerminal(mouseEnableSeq)
 		}
 	}
 	t.render(true)
@@ -1921,7 +2025,7 @@ func captureCompactOutput(reader *os.File, logFile *os.File, tui *compactTUI) er
 				}
 			}
 			if tui != nil {
-				tui.consume(string(line))
+				tui.consume(strings.TrimRight(string(line), "\r\n"))
 			}
 		}
 		if err != nil {
