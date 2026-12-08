@@ -2220,6 +2220,11 @@ func RunWithCompactTUI(ctx context.Context, options Options) (runErr error) {
 		for _, line := range tui.summaryLines() {
 			fmt.Fprintln(originalStdout, line)
 		}
+		if runErr != nil && !errors.Is(runErr, context.Canceled) {
+			if err := writeCompactFailureOutput(originalStderr, logPath); err != nil {
+				fmt.Fprintf(originalStderr, tui.messages.logWarning, err)
+			}
+		}
 		if _, pruneErr := pruneOutputLogs(outDir, automaticOutputLogLimit); pruneErr != nil {
 			fmt.Fprintf(originalStderr, tui.messages.logWarning, pruneErr)
 		}
