@@ -21,6 +21,8 @@ const (
 	ninjaLogHeader   = "# ninja log v5"
 	ninjaDepsHeader  = "# ninjadeps\n"
 	ninjaDepsVersion = uint32(4)
+	n2DBHeader       = "n2db"
+	n2DBVersion      = uint32(2)
 	ficlone          = 0x40049409
 )
 
@@ -620,6 +622,76 @@ func checkpointNinjaDeps(outDir string) error {
 	return cloneOrCopyFileAtomic(currentDeps, backupDeps)
 }
 
+func validN2DB(path string) (bool, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	header := make([]byte, len(n2DBHeader)+4)
+	if _, err := io.ReadFull(file, header); err != nil {
+		return false, nil
+	}
+	return string(header[:len(n2DBHeader)]) == n2DBHeader &&
+		binary.LittleEndian.Uint32(header[len(n2DBHeader):]) == n2DBVersion, nil
+}
+
+func recoverN2DB(outDir string) error {
+	currentPath := filepath.Join(outDir, ".n2_db")
+	backupPath := filepath.Join(ninjaRecoveryDirectory(outDir), ".n2_db")
+	backupValid, err := validN2DB(backupPath)
+	if err != nil {
+		return err
+	}
+	currentValid, err := validN2DB(currentPath)
+	if err != nil {
+		return err
+	}
+	if !backupValid {
+		if !currentValid {
+			return nil
+		}
+		return cloneOrCopyFileAtomic(currentPath, backupPath)
+	}
+	if !currentValid {
+		return cloneOrCopyFileAtomic(backupPath, currentPath)
+	}
+	return nil
+}
+
+func checkpointN2DB(outDir string) error {
+	currentDB := filepath.Join(outDir, ".n2_db")
+	valid, err := validN2DB(currentDB)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		if _, statErr := os.Stat(currentDB); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		} else if statErr != nil {
+			return statErr
+		}
+		return nil
+	}
+	backupDB := filepath.Join(ninjaRecoveryDirectory(outDir), ".n2_db")
+	currentInfo, err := os.Stat(currentDB)
+	if err != nil {
+		return err
+	}
+	backupInfo, backupErr := os.Stat(backupDB)
+	if backupErr == nil && currentInfo.Size() == backupInfo.Size() &&
+		currentInfo.ModTime().Equal(backupInfo.ModTime()) {
+		return nil
+	}
+	if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
+		return backupErr
+	}
+	return cloneOrCopyFileAtomic(currentDB, backupDB)
+}
+
 func checkpointNinjaState(outDir string, interrupted, trustOutput bool) error {
 	currentLog := filepath.Join(outDir, ".ninja_log")
 	backupLog := filepath.Join(ninjaRecoveryDirectory(outDir), ".ninja_log")
@@ -630,6 +702,9 @@ func checkpointNinjaState(outDir string, interrupted, trustOutput bool) error {
 		if err := recoverNinjaDeps(outDir); err != nil {
 			return err
 		}
+		if err := recoverN2DB(outDir); err != nil {
+			return err
+		}
 	} else if _, err := os.Stat(currentLog); err == nil {
 		if err := cloneOrCopyFileAtomic(currentLog, backupLog); err != nil {
 			return err
@@ -637,7 +712,10 @@ func checkpointNinjaState(outDir string, interrupted, trustOutput bool) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return checkpointNinjaDeps(outDir)
+	if err := checkpointNinjaDeps(outDir); err != nil {
+		return err
+	}
+	return checkpointN2DB(outDir)
 }
 
 func prepareNinjaState(outDir string, trustOutput bool) error {
@@ -651,5 +729,5 @@ func prepareNinjaState(outDir string, trustOutput bool) error {
 	if err := recoverNinjaDeps(outDir); err != nil {
 		return err
 	}
-	return nil
+	return recoverN2DB(outDir)
 }

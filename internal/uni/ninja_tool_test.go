@@ -75,6 +75,79 @@ func TestVerifyAssumeExistingRejectsUnsafeCapability(t *testing.T) {
 	}
 }
 
+func TestFindRustToolchainPrefersNewestPrebuilt(t *testing.T) {
+	top := t.TempDir()
+	for _, version := range []string{"1.95.0", "1.96.0"} {
+		binDir := filepath.Join(top, "prebuilts", "rust-toolchain", "linux-x86", version, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range []string{"cargo", "rustc"} {
+			if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cargo, rustc, err := findRustToolchain(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCargo := filepath.Join(top, "prebuilts", "rust-toolchain", "linux-x86", "1.96.0", "bin", "cargo")
+	wantRustc := filepath.Join(top, "prebuilts", "rust-toolchain", "linux-x86", "1.96.0", "bin", "rustc")
+	if cargo != wantCargo || rustc != wantRustc {
+		t.Fatalf("toolchain = (%q, %q), want (%q, %q)", cargo, rustc, wantCargo, wantRustc)
+	}
+}
+
+func TestDefaultLocalExecutorPrefersEnhancedN2(t *testing.T) {
+	top := t.TempDir()
+	n2Bin := filepath.Join(top, "prebuilts", "bktoolbox", "linux-x86", "bin", "n2")
+	if err := os.MkdirAll(filepath.Dir(n2Bin), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(n2Bin, []byte("#!/bin/sh\nprintf '%s\\n' '--parallelism-file'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveExecutorPath("n2", top); err != nil || got != n2Bin {
+		t.Fatalf("resolveExecutorPath(\"n2\") = (%q, %v), want %q", got, err, n2Bin)
+	}
+	if got := phasedNinjaExecutorForTree("", top); got != "n2" {
+		t.Fatalf("phasedNinjaExecutorForTree(\"\") = %q, want n2", got)
+	}
+	if got := phasedNinjaExecutorForTree("siso", top); got != "n2" {
+		t.Fatalf("phasedNinjaExecutorForTree(\"siso\") = %q, want n2", got)
+	}
+	if got := phasedNinjaExecutorForTree("ninja", top); got != "ninja" {
+		t.Fatalf("phasedNinjaExecutorForTree(\"ninja\") = %q, want ninja", got)
+	}
+}
+
+func TestN2DBCheckpointAndRecovery(t *testing.T) {
+	outDir := t.TempDir()
+	dbPath := filepath.Join(outDir, ".n2_db")
+	valid := []byte{'n', '2', 'd', 'b', 2, 0, 0, 0, 1, 2, 3, 4}
+	if err := os.WriteFile(dbPath, valid, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkpointNinjaState(outDir, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate corrupted/zeroed .n2_db and verify recovery restores the checkpoint.
+	if err := os.WriteFile(dbPath, []byte("bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareNinjaState(outDir, false); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(recovered) != string(valid) {
+		t.Fatalf("recovered .n2_db = %x, want %x", recovered, valid)
+	}
+}
+
 func TestEnsureAssumeExistingNinjaIntegration(t *testing.T) {
 	top := os.Getenv("UNI_TEST_TOP")
 	if top == "" {

@@ -59,6 +59,29 @@ func defaultNinjaExecutor(requested string) string {
 	return strings.TrimSpace(requested)
 }
 
+func defaultLocalExecutor(top string) string {
+	if top != "" {
+		if binary, err := resolveExecutorPath("n2", top); err == nil && executorSupportsParallelismFile(binary) {
+			return "n2"
+		}
+		if _, err := os.Stat(filepath.Join(top, "build", "n2", "Cargo.toml")); err == nil {
+			return "n2"
+		}
+	}
+	return "ninja"
+}
+
+func phasedNinjaExecutorForTree(requested, top string) string {
+	if requested == "" || strings.EqualFold(requested, "siso") {
+		return defaultLocalExecutor(top)
+	}
+	return requested
+}
+
+func isN2BinaryPath(path string) bool {
+	return strings.EqualFold(filepath.Base(strings.TrimSpace(path)), "n2")
+}
+
 func preferLocalNinja(requested string, snapshot MemorySnapshot) bool {
 	return strings.TrimSpace(requested) == "" && snapshot.Total > 0 && snapshot.Total < 48*gibibyte
 }
@@ -158,7 +181,7 @@ func newCommandRunner(ctx context.Context, top string, keyValues []string) (*com
 		baseEnv:        baseEnv,
 		soongUIPath:    filepath.Join(top, "build", "soong", "soong_ui.bash"),
 	}
-	runner.phasedNinja = phasedNinjaExecutor(runner.requestedNinja)
+	runner.phasedNinja = phasedNinjaExecutorForTree(runner.requestedNinja, top)
 	outDir, err := outputDirectory(top)
 	if err != nil {
 		return nil, err
@@ -409,6 +432,11 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 			return SegmentSample{}, fmt.Errorf("prepare Ninja recovery state: %w", err)
 		}
 		if runner.assumeExistingNinja != "" {
+			if isN2BinaryPath(runner.assumeExistingNinja) {
+				overrides = append(overrides, "SOONG_NINJA=n2")
+			} else {
+				overrides = append(overrides, "SOONG_NINJA=ninja", "NO_ABFS=true")
+			}
 			overrides = append(overrides,
 				"UNI_NINJA_BIN="+runner.assumeExistingNinja,
 				"UNI_ASSUME_EXISTING=true")
@@ -428,7 +456,18 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 		if runner.assumeExistingNinja != "" {
 			executor = runner.assumeExistingNinja
 		}
-		binary, resolveErr := resolveExecutorPath(executor, runner.top)
+		var binary string
+		var resolveErr error
+		if strings.EqualFold(executor, "n2") {
+			if builtN2, n2Err := ensureN2Executor(runner.top, runner.outDir); n2Err == nil {
+				binary = builtN2
+				overrides = append(overrides, "SOONG_NINJA=n2", "UNI_NINJA_BIN="+binary)
+			} else {
+				binary, resolveErr = resolveExecutorPath(executor, runner.top)
+			}
+		} else {
+			binary, resolveErr = resolveExecutorPath(executor, runner.top)
+		}
 		if resolveErr == nil {
 			ceiling := maxJobs
 			fileControl, controlErr := prepareNinjaParallelismFile(binary, maxJobs, ceiling)
@@ -439,14 +478,19 @@ func (runner *commandRunner) runWithTelemetry(ctx context.Context, mode, phase, 
 				// The stock prebuilt lacks live admission. Use the same cached
 				// compatibility executor without enabling assumeexisting mode.
 				binary, controlErr = ensureAssumeExistingNinja(runner.top, runner.outDir)
-				if controlErr != nil {
-					return SegmentSample{}, controlErr
+				if controlErr == nil {
+					fileControl, controlErr = prepareNinjaParallelismFile(binary, maxJobs, ceiling)
+					if controlErr != nil || fileControl == nil {
+						return SegmentSample{}, fmt.Errorf("compatibility executor lacks runtime admission: %v", controlErr)
+					}
+					if isN2BinaryPath(binary) {
+						overrides = append(overrides, "SOONG_NINJA=n2", "UNI_NINJA_BIN="+binary)
+					} else {
+						overrides = append(overrides, "SOONG_NINJA=ninja", "NO_ABFS=true", "UNI_NINJA_BIN="+binary)
+					}
+				} else {
+					fmt.Fprintf(os.Stderr, "uni: runtime admission control unavailable for ninja (%v); continuing with static -j%d\n", controlErr, maxJobs)
 				}
-				fileControl, controlErr = prepareNinjaParallelismFile(binary, maxJobs, ceiling)
-				if controlErr != nil || fileControl == nil {
-					return SegmentSample{}, fmt.Errorf("compatibility executor lacks runtime admission: %v", controlErr)
-				}
-				overrides = append(overrides, "SOONG_NINJA=ninja", "NO_ABFS=true", "UNI_NINJA_BIN="+binary)
 			}
 			if fileControl != nil {
 				defer fileControl.close()

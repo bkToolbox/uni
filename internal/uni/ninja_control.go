@@ -37,16 +37,22 @@ func withParallelismFile(args, environment []string, path string) ([]string, str
 	return result, extra
 }
 
+func executorSupportsParallelismFile(binary string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	help, _ := exec.CommandContext(ctx, binary, "--help").CombinedOutput()
+	return strings.Contains(string(help), "--parallelism-file")
+}
+
 func prepareNinjaParallelismFile(binary string, jobs, ceiling int) (*ninjaParallelismFile, error) {
 	if jobs < 1 || ceiling < jobs {
 		return nil, fmt.Errorf("invalid admission limits: initial=%d ceiling=%d", jobs, ceiling)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	help, _ := exec.CommandContext(ctx, binary, "--help").CombinedOutput()
-	if !strings.Contains(string(help), "--parallelism-file") {
+	if !executorSupportsParallelismFile(binary) {
 		return nil, nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	directory, err := os.MkdirTemp("", "uni-admission-")
 	if err != nil {
 		return nil, err
@@ -104,9 +110,17 @@ func resolveExecutorPath(executor, top string) (string, error) {
 	if top != "" {
 		switch strings.ToLower(name) {
 		case "n2":
+			if outDir := os.Getenv("OUT_DIR"); outDir != "" {
+				if !filepath.IsAbs(outDir) {
+					outDir = filepath.Join(top, outDir)
+				}
+				candidates = append(candidates, filepath.Join(outDir, "host", "linux-x86", "bin", "n2"))
+			}
 			candidates = append(candidates,
-				filepath.Join(top, "prebuilts", "build-tools", "linux_musl-x86", "bin", "n2"),
+				filepath.Join(top, "out", "host", "linux-x86", "bin", "n2"),
+				filepath.Join(top, "prebuilts", "bktoolbox", "linux-x86", "bin", "n2"),
 				filepath.Join(top, "prebuilts", "build-tools", "linux-x86", "bin", "n2"),
+				filepath.Join(top, "prebuilts", "build-tools", "linux_musl-x86", "bin", "n2"),
 			)
 		case "siso":
 			candidates = append(candidates,

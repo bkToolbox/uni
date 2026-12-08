@@ -280,9 +280,14 @@ func checkNormalNinjaRunner(t *testing.T, top, outDir, binary string) {
 	t.Helper()
 	directory := t.TempDir()
 	for relative, target := range map[string]string{
-		"external/ninja": filepath.Join(top, "external/ninja"),
+		"external/ninja":                           filepath.Join(top, "external/ninja"),
+		"build/n2":                                 filepath.Join(top, "build/n2"),
 		"prebuilts/build-tools/linux-x86/bin/ninja": filepath.Join(top, "prebuilts/build-tools/linux-x86/bin/ninja"),
+		"prebuilts/build-tools/linux-x86/bin/n2":    filepath.Join(top, "prebuilts/build-tools/linux-x86/bin/n2"),
 	} {
+		if _, err := os.Stat(target); err != nil {
+			continue
+		}
 		path := filepath.Join(directory, relative)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
@@ -316,8 +321,14 @@ exec "$UNI_NINJA_BIN" -j2 $NINJA_EXTRA_ARGS
 		t.Fatal(err)
 	}
 	executor, err := os.ReadFile(filepath.Join(directory, "executor"))
-	if err != nil || strings.TrimSpace(string(executor)) != binary {
+	if err != nil {
 		t.Fatalf("normal Ninja bypassed compatibility executor: %s %v", executor, err)
+	}
+	gotExecutor := strings.TrimSpace(string(executor))
+	gotReal, _ := filepath.EvalSymlinks(gotExecutor)
+	wantReal, _ := filepath.EvalSymlinks(binary)
+	if gotExecutor != binary && (gotReal == "" || gotReal != wantReal) {
+		t.Fatalf("normal Ninja bypassed compatibility executor: %s (want %s)", gotExecutor, binary)
 	}
 	contents, err := os.ReadFile(filepath.Join(directory, "output"))
 	if err != nil || string(contents) != "new content" {
