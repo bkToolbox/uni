@@ -91,20 +91,6 @@ func locateVendorPrivateKeys(top string) (string, bool, error) {
 	return "", false, nil
 }
 
-func dropExactArgs(args []string, excluded ...string) []string {
-	skip := make(map[string]struct{}, len(excluded))
-	for _, item := range excluded {
-		skip[item] = struct{}{}
-	}
-	kept := make([]string, 0, len(args))
-	for _, arg := range args {
-		if _, drop := skip[arg]; !drop {
-			kept = append(kept, arg)
-		}
-	}
-	return kept
-}
-
 func applyVendorPrivateKeySigningPolicy(top string, options Options) (Options, error) {
 	if options.SignKeys == "" {
 		return options, nil
@@ -113,29 +99,7 @@ func applyVendorPrivateKeySigningPolicy(top string, options Options) (Options, e
 	if err != nil || !found {
 		return options, err
 	}
-	if options.SignCheck {
-		return options, fmt.Errorf("build-system private keys found at %s; --sign-test is disabled when build-system OTA signing is active", keysDir)
-	}
-
-	switch options.PackageMode {
-	case "", packageModeOTA:
-		options.BuildArgs = append(dropExactArgs(options.BuildArgs, "target-files-package", "otatools"), "otapackage")
-		options.Targets = []string{"otapackage"}
-		options.PackageMode = packageModeOTA
-		options.SignKeys = ""
-		options.SignConfig = ""
-		options.SignPath = ""
-		fmt.Printf("uni: detected %s; delegating OTA signing to build system\n", keysDir)
-	case packageModeBoth:
-		options.BuildArgs = append(options.BuildArgs, "otapackage")
-		options.Targets = append(options.Targets, "otapackage")
-		options.SkipOTASigning = true
-		fmt.Printf("uni: detected %s; delegating OTA signing to build system and signing fastboot package only\n", keysDir)
-	case packageModeFastboot:
-		return options, nil
-	default:
-		return options, fmt.Errorf("unknown package mode %q", options.PackageMode)
-	}
+	fmt.Printf("uni: detected %s; --sign will re-sign target-files (APKs, NFC, APEXes) using %s\n", keysDir, options.SignKeys)
 	return options, nil
 }
 
@@ -223,7 +187,7 @@ func requireSigningKey(keysDir, name string) error {
 	return nil
 }
 
-func validateSigningKeysDirectory(keysDir string) (string, error) {
+func validateSigningKeysDirectory(ctx context.Context, keysDir string) (string, error) {
 	if keysDir == "" {
 		return "", fmt.Errorf("signing keys directory is empty")
 	}
@@ -234,10 +198,13 @@ func validateSigningKeysDirectory(keysDir string) (string, error) {
 	if info, err := os.Stat(absolute); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("signing keys directory does not exist: %s", absolute)
 	}
-	for _, name := range []string{"releasekey", "platform", "shared", "media"} {
+	for _, name := range baseSigningKeyNames {
 		if err := requireSigningKey(absolute, name); err != nil {
 			return "", err
 		}
+	}
+	if err := ensureCoreSigningKeys(ctx, absolute); err != nil {
+		return "", err
 	}
 	return absolute, nil
 }
@@ -290,18 +257,65 @@ func loadSigningConfig(path, keysDir string) (signingConfig, error) {
 	return config, nil
 }
 
-func appendSortedSigningMappings(args []string, flag string, entries map[string]string) []string {
+func appendSortedSigningMappings(args []string, flag string, entries map[string]string, allowEmpty bool) []string {
 	names := make([]string, 0, len(entries))
 	for name := range entries {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if entries[name] != "" {
-			args = append(args, flag, name+"="+entries[name])
+		value := entries[name]
+		if value != "" || allowEmpty {
+			args = append(args, flag, name+"="+value)
 		}
 	}
 	return args
+}
+
+func signingCommandEnv(top, toolPath string) []string {
+	env := append([]string(nil), os.Environ()...)
+	var prependPaths []string
+	if toolDir := filepath.Dir(toolPath); toolDir != "" {
+		prependPaths = append(prependPaths, toolDir)
+	}
+	jdkHome := ""
+	if top != "" {
+		for _, jdk := range []string{"jdk25", "jdk21"} {
+			candidate := filepath.Join(top, "prebuilts", "jdk", jdk, "linux-x86")
+			if info, err := os.Stat(filepath.Join(candidate, "bin", "java")); err == nil && !info.IsDir() {
+				jdkHome = candidate
+				prependPaths = append(prependPaths, filepath.Join(candidate, "bin"))
+				break
+			}
+		}
+	}
+	if len(prependPaths) == 0 && jdkHome == "" {
+		return env
+	}
+	updatedPath := false
+	updatedJavaHome := false
+	prefix := strings.Join(prependPaths, string(os.PathListSeparator))
+	for i, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			current := strings.TrimPrefix(entry, "PATH=")
+			if current != "" {
+				env[i] = "PATH=" + prefix + string(os.PathListSeparator) + current
+			} else {
+				env[i] = "PATH=" + prefix
+			}
+			updatedPath = true
+		} else if jdkHome != "" && strings.HasPrefix(entry, "JAVA_HOME=") {
+			env[i] = "JAVA_HOME=" + jdkHome
+			updatedJavaHome = true
+		}
+	}
+	if !updatedPath && prefix != "" {
+		env = append(env, "PATH="+prefix)
+	}
+	if jdkHome != "" && !updatedJavaHome {
+		env = append(env, "JAVA_HOME="+jdkHome)
+	}
+	return env
 }
 
 func signingCommand(ctx context.Context, path, workingDirectory string, args ...string) error {
@@ -309,6 +323,7 @@ func signingCommand(ctx context.Context, path, workingDirectory string, args ...
 	if workingDirectory != "" {
 		command.Dir = workingDirectory
 	}
+	command.Env = signingCommandEnv(workingDirectory, path)
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
@@ -336,7 +351,7 @@ func writeSigningChecksum(path string) (string, error) {
 }
 
 func signTargetFiles(ctx context.Context, targetFiles, keysDir, configPath, outputDir, product string, generateOTA, check bool, tools signingTools) (signingResult, error) {
-	keysDir, err := validateSigningKeysDirectory(keysDir)
+	keysDir, err := validateSigningKeysDirectory(ctx, keysDir)
 	if err != nil {
 		return signingResult{}, err
 	}
@@ -356,20 +371,23 @@ func signTargetFiles(ctx context.Context, targetFiles, keysDir, configPath, outp
 	if err != nil {
 		return signingResult{}, err
 	}
-	autoAPKs, autoPayloads, err := managedApexSigningMappings(ctx, targetFiles, keysDir)
+	plan, err := buildTargetFilesSigningPlan(ctx, tools.workingDirectory, targetFiles, keysDir, config)
 	if err != nil {
-		return signingResult{}, fmt.Errorf("prepare APEX signing keys: %w", err)
+		return signingResult{}, fmt.Errorf("prepare signing keys: %w", err)
 	}
+	fmt.Printf("uni: signing plan: core keys=%d, extra certs=%d, apexes=%d (presigned=%d)\n",
+		plan.coreKeyCount, plan.extraCertCount, plan.apexCount, plan.presignedApexes)
 	if err := os.MkdirAll(outputDir, 0777); err != nil {
 		return signingResult{}, err
 	}
 	signedTargetFiles, signedOTA := signingArtifactNames(outputDir, product)
 	args := []string{"-o", "-d", keysDir, "--threads", strconv.Itoa(runtime.NumCPU())}
-	args = appendSortedSigningMappings(args, "-k", config.KeyMappings)
-	args = appendSortedSigningMappings(args, "--extra_apks", autoAPKs)
-	args = appendSortedSigningMappings(args, "--extra_apex_payload_key", autoPayloads)
-	args = appendSortedSigningMappings(args, "--extra_apks", config.ExtraAPKs)
-	args = appendSortedSigningMappings(args, "--extra_apex_payload_key", config.ExtraApexPayloadKey)
+	args = appendSortedSigningMappings(args, "-k", plan.autoKeyMappings, false)
+	args = appendSortedSigningMappings(args, "-k", config.KeyMappings, false)
+	args = appendSortedSigningMappings(args, "--extra_apks", plan.autoApexAPKs, true)
+	args = appendSortedSigningMappings(args, "--extra_apex_payload_key", plan.autoApexPayloads, true)
+	args = appendSortedSigningMappings(args, "--extra_apks", config.ExtraAPKs, true)
+	args = appendSortedSigningMappings(args, "--extra_apex_payload_key", config.ExtraApexPayloadKey, true)
 	args = append(args, targetFiles, signedTargetFiles)
 	if err := signingCommand(ctx, tools.signTargetFiles, tools.workingDirectory, args...); err != nil {
 		return signingResult{}, err

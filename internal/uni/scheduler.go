@@ -53,6 +53,18 @@ func signingCheckProductOut(outDir, product string) string {
 	if productOut := strings.TrimSpace(os.Getenv("ANDROID_PRODUCT_OUT")); productOut != "" {
 		return filepath.Clean(productOut)
 	}
+	if state, err := LoadState(filepath.Join(outDir, "uni", product, "state.json")); err == nil && state.ProductOut != "" {
+		return filepath.Clean(state.ProductOut)
+	}
+	if device := strings.TrimSpace(os.Getenv("TARGET_DEVICE")); device != "" {
+		return filepath.Join(outDir, "target", "product", device)
+	}
+	if _, device, ok := strings.Cut(product, "_"); ok && device != "" {
+		candidate := filepath.Join(outDir, "target", "product", device)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
 	return filepath.Join(outDir, "target", "product", product)
 }
 
@@ -353,7 +365,7 @@ func Run(ctx context.Context, options Options) error {
 		return err
 	}
 	if options.SignKeys != "" {
-		if _, err := validateSigningKeysDirectory(options.SignKeys); err != nil {
+		if _, err := validateSigningKeysDirectory(ctx, options.SignKeys); err != nil {
 			return err
 		}
 	}
