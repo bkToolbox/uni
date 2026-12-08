@@ -1394,7 +1394,8 @@ func (t *compactTUI) formatRunningActionLineLocked(action compactRunningAction, 
 		elapsed = 0
 	}
 	sec := int(elapsed.Seconds())
-	durText := fmt.Sprintf("%2d:%02d", sec/60, sec%60)
+	durText := fmt.Sprintf("%d:%02d", sec/60, sec%60)
+	durGap := strings.Repeat(" ", max(5-len(durText), 0)+1)
 	desc := action.description
 	if desc == "" {
 		desc = "action"
@@ -1408,13 +1409,13 @@ func (t *compactTUI) formatRunningActionLineLocked(action compactRunningAction, 
 	case idx == total-1:
 		hookGlyph = "╰─"
 	}
-	prefixRaw := " " + hookGlyph + " " + durText + "  "
+	prefixRaw := " " + hookGlyph + " " + durText + durGap
 	maxDesc := width - compactTextWidth(prefixRaw)
 	if maxDesc < 1 {
-		return t.styled(elapsedTempColor(elapsed), truncateCompactLine(strings.TrimSpace(durText), width))
+		return t.styled(elapsedTempColor(elapsed), truncateCompactLine(durText, width))
 	}
 	clippedDesc := truncateCompactLine(desc, maxDesc)
-	return " " + t.styled(ansiDim, hookGlyph) + " " + t.styled(elapsedTempColor(elapsed), durText) + "  " + clippedDesc
+	return " " + t.styled(ansiDim, hookGlyph) + " " + t.styled(elapsedTempColor(elapsed), durText) + durGap + clippedDesc
 }
 
 func (t *compactTUI) frame(force bool) string {
