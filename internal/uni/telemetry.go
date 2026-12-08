@@ -64,6 +64,7 @@ type TelemetrySample struct {
 	MajorFaults     uint64
 	OOMKills        uint64
 	CPUPercent      float64
+	CPUSampled      bool
 	IOWaitPercent   float64
 	Load            loadSnapshot
 	MemoryPSI       memoryPSI
@@ -117,9 +118,11 @@ type memoryMonitor struct {
 	once sync.Once
 	mu   sync.Mutex
 
-	previous       telemetryPoint
-	havePrevious   bool
-	minimum        int64
+	previous        telemetryPoint
+	havePrevious    bool
+	livePrevCPU     cpuCounters
+	haveLivePrevCPU bool
+	minimum         int64
 	minimumSwap    int64
 	baseSwapIn     uint64
 	baseSwapOut    uint64
@@ -518,6 +521,20 @@ func counterDelta(current, previous uint64) uint64 {
 	return current - previous
 }
 
+func cpuUtilization(current, previous cpuCounters) (cpuPercent, ioWaitPercent float64, ok bool) {
+	totalDelta := counterDelta(current.total, previous.total)
+	if totalDelta == 0 {
+		return 0, 0, false
+	}
+	idleDelta := counterDelta(current.idle, previous.idle)
+	ioWaitDelta := counterDelta(current.iowait, previous.iowait)
+	if idleDelta+ioWaitDelta > totalDelta {
+		return 0, 0, false
+	}
+	busy := totalDelta - idleDelta - ioWaitDelta
+	return 100 * float64(busy) / float64(totalDelta), 100 * float64(ioWaitDelta) / float64(totalDelta), true
+}
+
 func (monitor *memoryMonitor) record(forceReport bool) {
 	monitor.mu.Lock()
 	shouldReport := monitor.sink != nil && (forceReport || monitor.lastReported.IsZero() || time.Since(monitor.lastReported) >= telemetryReportInterval)
@@ -552,6 +569,7 @@ func (monitor *memoryMonitor) record(forceReport bool) {
 		monitor.maxPSIFull.total = max(monitor.maxPSIFull.total, point.psi.full.total)
 	}
 	cpuPercent := 0.0
+	cpuSampled := false
 	ioWaitPercent := 0.0
 	if monitor.havePrevious {
 		seconds := point.at.Sub(monitor.previous.at).Seconds()
@@ -564,18 +582,20 @@ func (monitor *memoryMonitor) record(forceReport bool) {
 					float64(counterDelta(point.memory.SwapOutPage, monitor.previous.memory.SwapOutPage))*pageSize/seconds)
 			}
 			if point.cpuOK && monitor.previous.cpuOK {
-				totalDelta := counterDelta(point.cpu.total, monitor.previous.cpu.total)
-				idleDelta := counterDelta(point.cpu.idle, monitor.previous.cpu.idle)
-				ioWaitDelta := counterDelta(point.cpu.iowait, monitor.previous.cpu.iowait)
-				if totalDelta > 0 && idleDelta+ioWaitDelta <= totalDelta {
-					cpuPercent = 100 * float64(totalDelta-idleDelta-ioWaitDelta) / float64(totalDelta)
-					ioWaitPercent = 100 * float64(ioWaitDelta) / float64(totalDelta)
+				if cpuPct, ioPct, ok := cpuUtilization(point.cpu, monitor.previous.cpu); ok {
+					cpuPercent = cpuPct
+					ioWaitPercent = ioPct
+					cpuSampled = true
 					monitor.cpuTotal += cpuPercent
 					monitor.cpuSamples++
 					monitor.maxCPU = math.Max(monitor.maxCPU, cpuPercent)
 				}
 			}
 		}
+	}
+	if point.cpuOK && !monitor.haveLivePrevCPU {
+		monitor.livePrevCPU = point.cpu
+		monitor.haveLivePrevCPU = true
 	}
 	counts := make(map[string]int)
 	var trackedRSS int64
@@ -599,7 +619,7 @@ func (monitor *memoryMonitor) record(forceReport bool) {
 	monitor.maxCounts["clang"] = max(monitor.maxCounts["clang"], clangCount)
 	reportSample := TelemetrySample{
 		Timestamp: point.at, Elapsed: point.at.Sub(monitor.started), RootPID: monitor.root.PID,
-		CPUPercent: cpuPercent, IOWaitPercent: ioWaitPercent, Load: point.load,
+		CPUPercent: cpuPercent, CPUSampled: cpuSampled, IOWaitPercent: ioWaitPercent, Load: point.load,
 		MemoryPSI: point.psi, CPUPSI: point.cpuPSI, IOPSI: point.ioPSI,
 		Processes: len(point.processes), TrackedRSS: trackedRSS,
 		R8: counts["r8"], Linker: counts["linker"], Javac: counts["javac"],
@@ -652,11 +672,39 @@ func (monitor *memoryMonitor) updateLiveTasks() {
 		counts[taskType]++
 	}
 	clangCount := counts["clang"] + counts["clang-c"] + counts["clang-cxx"]
-	monitor.liveSink(TelemetrySample{
-		R8: counts["r8"], Linker: counts["linker"], Javac: counts["javac"],
+	sample := TelemetrySample{
+		Timestamp: time.Now(),
+		RootPID:   monitor.root.PID,
+		R8:        counts["r8"], Linker: counts["linker"], Javac: counts["javac"],
 		Kotlinc: counts["kotlinc"], Rustc: counts["rustc"], Clang: clangCount,
 		ClangC: counts["clang-c"], ClangCXX: counts["clang-cxx"],
-	})
+	}
+	if cpu, err := readCPUCounters(); err == nil {
+		monitor.mu.Lock()
+		if monitor.haveLivePrevCPU {
+			if cpuPct, ioPct, ok := cpuUtilization(cpu, monitor.livePrevCPU); ok {
+				sample.CPUPercent = cpuPct
+				sample.CPUSampled = true
+				sample.IOWaitPercent = ioPct
+			}
+		}
+		monitor.livePrevCPU = cpu
+		monitor.haveLivePrevCPU = true
+		monitor.mu.Unlock()
+	}
+	if load, err := readLoadSnapshot(); err == nil {
+		sample.Load = load
+	}
+	if mem, err := ReadMemorySnapshot(); err == nil {
+		sample.MemoryTotal = mem.Total
+		sample.MemoryAvailable = mem.Available
+		sample.SwapTotal = mem.SwapTotal
+		sample.SwapFree = mem.SwapFree
+	}
+	if diskFree, err := readDiskAvailable(monitor.outDir); err == nil {
+		sample.DiskAvailable = diskFree
+	}
+	monitor.liveSink(sample)
 }
 
 func (monitor *memoryMonitor) finish() SegmentSample {

@@ -655,7 +655,7 @@ func (t *compactTUI) setBackendLabel(label string) {
 func (t *compactTUI) updateTelemetry(sample TelemetrySample) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if sample.CPUPercent >= 0 {
+	if sample.CPUSampled && sample.CPUPercent >= 0 {
 		t.cpuPercent = sample.CPUPercent
 		t.cpuSampled = true
 	}
