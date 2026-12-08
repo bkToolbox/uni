@@ -466,8 +466,7 @@ func Run(ctx context.Context, options Options) error {
 		report.ccache("start", runner.baseEnv)
 		defer report.ccache("finish", runner.baseEnv)
 	}
-	snapshot := memorySnapshotOrWarning(report, "initial-memory")
-	autoLocalNinja := preferLocalNinja(runner.requestedNinja, snapshot)
+	autoLocalNinja := preferLocalNinja(runner.requestedNinja, runner.baseEnv)
 	runner.forceLocalNinja = autoLocalNinja
 	for _, name := range []string{
 		"NINJA_HIGHMEM_NUM_JOBS", "NINJA_UNI_R8_NUM_JOBS", "NINJA_UNI_RUST_NUM_JOBS",

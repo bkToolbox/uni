@@ -147,15 +147,24 @@ func TestDefaultNinjaExecutorPreservesExplicitChoice(t *testing.T) {
 	}
 }
 
-func TestPreferLocalNinjaOnMemoryConstrainedHost(t *testing.T) {
-	if !preferLocalNinja("", MemorySnapshot{Total: 32 * gibibyte}) {
-		t.Fatal("default executor should use local Ninja on a 32 GiB host")
+func TestPreferLocalNinjaByDefaultUnlessOverriddenOrRBE(t *testing.T) {
+	if !preferLocalNinja("", nil) {
+		t.Fatal("default executor should prefer local executor (n2) regardless of host RAM")
 	}
-	if preferLocalNinja("siso", MemorySnapshot{Total: 32 * gibibyte}) {
+	if !preferLocalNinja("", []string{"USE_RBE=false"}) {
+		t.Fatal("default executor should prefer local executor when USE_RBE is false")
+	}
+	if preferLocalNinja("", []string{"USE_RBE=true"}) {
+		t.Fatal("RBE builds without explicit SOONG_NINJA should keep Soong default")
+	}
+	if preferLocalNinja("siso", nil) {
 		t.Fatal("explicit Siso selection must be preserved")
 	}
-	if preferLocalNinja("", MemorySnapshot{Total: 64 * gibibyte}) {
-		t.Fatal("default executor should remain available on a 64 GiB host")
+	if preferLocalNinja("ninja", nil) {
+		t.Fatal("explicit Ninja selection must be preserved")
+	}
+	if preferLocalNinja("n2", nil) {
+		t.Fatal("explicit n2 selection should stay on requested path")
 	}
 }
 

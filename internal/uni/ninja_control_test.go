@@ -280,8 +280,9 @@ func checkNormalNinjaRunner(t *testing.T, top, outDir, binary string) {
 	t.Helper()
 	directory := t.TempDir()
 	for relative, target := range map[string]string{
-		"external/ninja":                           filepath.Join(top, "external/ninja"),
-		"build/n2":                                 filepath.Join(top, "build/n2"),
+		"external/ninja":                            filepath.Join(top, "external/ninja"),
+		"build/n2":                                  filepath.Join(top, "build/n2"),
+		"prebuilts/bktoolbox/linux-x86/bin/n2":      filepath.Join(top, "prebuilts/bktoolbox/linux-x86/bin/n2"),
 		"prebuilts/build-tools/linux-x86/bin/ninja": filepath.Join(top, "prebuilts/build-tools/linux-x86/bin/ninja"),
 		"prebuilts/build-tools/linux-x86/bin/n2":    filepath.Join(top, "prebuilts/build-tools/linux-x86/bin/n2"),
 	} {

@@ -82,8 +82,14 @@ func isN2BinaryPath(path string) bool {
 	return strings.EqualFold(filepath.Base(strings.TrimSpace(path)), "n2")
 }
 
-func preferLocalNinja(requested string, snapshot MemorySnapshot) bool {
-	return strings.TrimSpace(requested) == "" && snapshot.Total > 0 && snapshot.Total < 48*gibibyte
+func preferLocalNinja(requested string, environment []string) bool {
+	if strings.TrimSpace(requested) != "" {
+		return false
+	}
+	if environmentTrue(environment, "USE_RBE") {
+		return false
+	}
+	return true
 }
 
 func executorLabel(executor string) string {
