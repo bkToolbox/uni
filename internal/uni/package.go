@@ -14,10 +14,12 @@ import (
 )
 
 type releasePackageMetadata struct {
+	brand       string
 	version     string
 	date        string
 	releaseType string
 	device      string
+	isHachimi   bool
 	signed      bool
 }
 
@@ -51,60 +53,132 @@ func readProperties(path string) (map[string]string, error) {
 	return properties, nil
 }
 
-func releaseMetadata(productOut string) (releasePackageMetadata, error) {
-	path := filepath.Join(productOut, "product", "etc", "build.prop")
-	properties, err := readProperties(path)
+func readBuildProperties(productOut string) (map[string]string, error) {
+	candidates := []string{
+		filepath.Join(productOut, "system", "build.prop"),
+		filepath.Join(productOut, "system", "system", "build.prop"),
+		filepath.Join(productOut, "product", "etc", "build.prop"),
+	}
+	merged := make(map[string]string)
+	loaded := 0
+	var lastErr error
+	for _, candidate := range candidates {
+		props, err := readProperties(candidate)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				lastErr = err
+			}
+			continue
+		}
+		loaded++
+		for k, v := range props {
+			merged[k] = v
+		}
+	}
+	if loaded == 0 {
+		if lastErr != nil {
+			return nil, fmt.Errorf("read release metadata from %s: %w", productOut, lastErr)
+		}
+		return nil, fmt.Errorf("read release metadata from %s: no build.prop found", productOut)
+	}
+	return merged, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func hasPropertyPrefix(properties map[string]string, prefix string) bool {
+	for key, value := range properties {
+		if strings.HasPrefix(key, prefix) && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func brandFromProduct(targetProduct string) string {
+	prefix, _, found := strings.Cut(strings.TrimSpace(targetProduct), "_")
+	if found && prefix != "" {
+		return prefix
+	}
+	if trimmed := strings.TrimSpace(targetProduct); trimmed != "" {
+		return trimmed
+	}
+	return "android"
+}
+
+func releaseMetadata(state State) (releasePackageMetadata, error) {
+	properties, err := readBuildProperties(state.ProductOut)
 	if err != nil {
-		return releasePackageMetadata{}, fmt.Errorf("read release metadata from %s: %w", path, err)
+		return releasePackageMetadata{}, err
 	}
-	version := properties["ro.uwu.release"]
-	if version == "" {
-		version = properties["ro.uwu.build.version"]
+
+	isHachimi := hasPropertyPrefix(properties, "ro.hachimi.")
+	device := firstNonEmpty(
+		properties["ro.hachimi.device"],
+		properties["ro.product.product.device"],
+		properties["ro.product.device"],
+		properties["ro.lineage.device"],
+		properties["ro.build.product"],
+		filepath.Base(state.ProductOut),
+	)
+
+	date := firstNonEmpty(properties["ro.hachimi.build_date"])
+	if date == "" {
+		dateUTC := firstNonEmpty(properties["ro.product.build.date.utc"], properties["ro.build.date.utc"])
+		if timestamp, parseErr := strconv.ParseInt(dateUTC, 10, 64); parseErr == nil && timestamp > 0 {
+			date = time.Unix(timestamp, 0).UTC().Format("20060102")
+		} else {
+			date = time.Now().UTC().Format("20060102")
+		}
 	}
-	dateUTC := properties["ro.product.build.date.utc"]
-	if dateUTC == "" {
-		dateUTC = properties["ro.build.date.utc"]
+
+	var brand, version, releaseType string
+	if isHachimi {
+		brand = "hachimi"
+		version = firstNonEmpty(properties["ro.hachimi.version"], properties["ro.build.version.release"])
+	} else {
+		brand = brandFromProduct(state.TargetProduct)
+		version = firstNonEmpty(
+			properties["ro.lineage.build.version"],
+			properties["ro.build.version.release"],
+			properties["ro.build.id"],
+		)
+		releaseType = firstNonEmpty(properties["ro.lineage.releasetype"], properties["ro.build.type"])
 	}
-	timestamp, err := strconv.ParseInt(dateUTC, 10, 64)
-	if err != nil || timestamp <= 0 {
-		return releasePackageMetadata{}, fmt.Errorf("invalid build date %q in %s", dateUTC, path)
-	}
+
 	metadata := releasePackageMetadata{
+		brand:       brand,
 		version:     version,
-		date:        uwuBuildDate(properties["ro.uwu.version"], version),
-		releaseType: properties["ro.uwu.releasetype"],
-		device:      properties["ro.uwu.device"],
+		date:        date,
+		releaseType: releaseType,
+		device:      device,
+		isHachimi:   isHachimi,
 		signed:      strings.Contains(properties["ro.build.tags"], "release-keys"),
 	}
-	if metadata.date == "" {
-		metadata.date = time.Unix(timestamp, 0).UTC().Format("20060102")
+	if err := validatePackageSegment("device", metadata.device); err != nil {
+		return releasePackageMetadata{}, err
 	}
 	for name, value := range map[string]string{
-		"version": metadata.version, "release type": metadata.releaseType, "device": metadata.device,
+		"brand":        metadata.brand,
+		"version":      metadata.version,
+		"date":         metadata.date,
+		"release type": metadata.releaseType,
 	} {
+		if value == "" {
+			continue
+		}
 		if err := validatePackageSegment(name, value); err != nil {
 			return releasePackageMetadata{}, err
 		}
 	}
 	return metadata, nil
-}
-
-func uwuBuildDate(version, release string) string {
-	prefix := release + "-"
-	if release == "" || !strings.HasPrefix(version, prefix) {
-		return ""
-	}
-	date, _, found := strings.Cut(strings.TrimPrefix(version, prefix), "-")
-	if !found {
-		return ""
-	}
-	for _, layout := range []string{"20060102", "20060102_150405"} {
-		parsed, err := time.Parse(layout, date)
-		if err == nil && parsed.Format(layout) == date {
-			return date
-		}
-	}
-	return ""
 }
 
 func validatePackageSegment(name, value string) error {
@@ -122,16 +196,50 @@ func validatePackageSegment(name, value string) error {
 }
 
 func releasePackageName(metadata releasePackageMetadata, signed, fastboot bool) string {
+	if metadata.isHachimi {
+		versionDate := ""
+		switch {
+		case metadata.version != "" && metadata.date != "":
+			versionDate = metadata.version + "_" + metadata.date
+		case metadata.version != "":
+			versionDate = metadata.version
+		case metadata.date != "":
+			versionDate = metadata.date
+		}
+		segments := []string{"hachimi"}
+		if versionDate != "" {
+			segments = append(segments, versionDate)
+		}
+		segments = append(segments, metadata.device)
+		if fastboot {
+			segments = append(segments, "fastboot")
+		} else {
+			segments = append(segments, "package")
+		}
+		return strings.Join(segments, "-") + ".zip"
+	}
+
 	signing := "unsigned"
 	if signed {
 		signing = "signed"
 	}
-	if fastboot {
-		return fmt.Sprintf("uwuAOSP-%s-%s-%s-%s-%s-fastboot.zip",
-			metadata.version, metadata.date, metadata.releaseType, metadata.device, signing)
+	segments := make([]string, 0, 7)
+	for _, part := range []string{
+		metadata.brand,
+		metadata.version,
+		metadata.date,
+		metadata.releaseType,
+		metadata.device,
+		signing,
+	} {
+		if part != "" {
+			segments = append(segments, part)
+		}
 	}
-	return fmt.Sprintf("uwuAOSP-%s-%s-%s-%s-%s.zip",
-		metadata.version, metadata.date, metadata.releaseType, metadata.device, signing)
+	if fastboot {
+		segments = append(segments, "fastboot")
+	}
+	return strings.Join(segments, "-") + ".zip"
 }
 
 func relocateChecksum(source, packagePath string) (string, error) {
@@ -175,7 +283,7 @@ func packageModes(mode string) ([]string, error) {
 }
 
 func publishReleasePackage(state State, mode, signedPackage, checksum string) (publishedPackage, error) {
-	metadata, err := releaseMetadata(state.ProductOut)
+	metadata, err := releaseMetadata(state)
 	if err != nil {
 		return publishedPackage{}, err
 	}

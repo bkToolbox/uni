@@ -10,7 +10,7 @@ import (
 )
 
 func devAutoSettingPath(top string) string {
-	return filepath.Join(top, ".repo", "uwuCLI", "dev_auto")
+	return filepath.Join(top, ".repo", "uni", "dev_auto")
 }
 
 func loadDevAutoSetting(top string) (bool, error) {

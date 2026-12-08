@@ -52,7 +52,7 @@ func signingBuildOptions(options Options) (Options, error) {
 			(options.PackageMode == packageModeFastboot || options.PackageMode == packageModeBoth) {
 			continue
 		}
-		return Options{}, fmt.Errorf("--sign supports otapackage, uwu, and uwu-f")
+		return Options{}, fmt.Errorf("--sign supports otapackage, release, and release-fastboot")
 	}
 	args := make([]string, 0, len(options.BuildArgs)+2)
 	for _, arg := range options.BuildArgs {
@@ -70,8 +70,8 @@ func signingBuildOptions(options Options) (Options, error) {
 }
 
 var vendorPrivateKeyDirs = [][]string{
+	{"vendor", "hachimi-priv", "keys"},
 	{"vendor", "lineage-priv", "keys"},
-	{"vendor", "uwu-priv", "keys"},
 }
 
 func locateVendorPrivateKeys(top string) (string, bool, error) {

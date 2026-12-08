@@ -405,8 +405,8 @@ func Run(ctx context.Context, options Options) error {
 		}
 		fmt.Printf("uni: debug report: %s\n", report.path)
 		report.event("paths source=%s out=%s", top, outDir)
-		report.event("source_revision uwuCLI=%s soong=%s blueprint=%s",
-			sourceRevision(filepath.Join(top, "uwuCLI")),
+		report.event("source_revision uni=%s soong=%s blueprint=%s",
+			sourceRevision(filepath.Join(top, "build", "uni")),
 			sourceRevision(filepath.Join(top, "build", "soong")),
 			sourceRevision(filepath.Join(top, "build", "blueprint")))
 		defer report.close(outDir)

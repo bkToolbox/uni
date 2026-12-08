@@ -38,9 +38,9 @@ func createSigningKeyPair(directory, name string, bits int, apexPayload bool) er
 	certificate := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			Organization:       []string{"uwuAOSP"},
+			Organization:       []string{"Android"},
 			OrganizationalUnit: []string{name},
-			CommonName:         "uwuAOSP release",
+			CommonName:         "Android release",
 		},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(10000 * 24 * time.Hour),

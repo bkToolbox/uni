@@ -109,7 +109,7 @@ func nestedKernelJobs(maxJobs int) int {
 
 func uniScopePrefix(outDir string) string {
 	digest := sha256.Sum256([]byte(filepath.Clean(outDir)))
-	return fmt.Sprintf("uwu-uni-%x", digest[:6])
+	return fmt.Sprintf("uni-%x", digest[:6])
 }
 
 func overrideEnvironment(base []string, values ...string) []string {

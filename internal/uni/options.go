@@ -105,8 +105,8 @@ Options:
   -h, --help          Show this help
 
 Release targets:
-  uwu                 Build otapackage and publish OTA package
-  uwu-f               Build updatepackage and publish fastboot package
+  release             Build otapackage and publish OTA package
+  release-fastboot    Build updatepackage and publish fastboot package
 
 Examples:
   uni
@@ -145,8 +145,8 @@ const usageChinese = `用法: uni [选项] [目标...]
   -h, --help          显示帮助
 
 发布目标:
-  uwu                 构建 otapackage 并输出 OTA 包
-  uwu-f               构建 updatepackage 并输出 fastboot 包
+  release             构建 otapackage 并输出 OTA 包
+  release-fastboot    构建 updatepackage 并输出 fastboot 包
 
 示例:
   uni
@@ -332,10 +332,10 @@ func ParseOptions(args []string) (Options, error) {
 		case "showcommands":
 			options.ShowCommands = true
 			continue
-		case "uwu", "uwu-f":
+		case "release", "release-fastboot":
 			target := "otapackage"
 			mode := packageModeOTA
-			if arg == "uwu-f" {
+			if arg == "release-fastboot" {
 				target = "updatepackage"
 				mode = packageModeFastboot
 			}
@@ -513,7 +513,7 @@ func ParseOptions(args []string) (Options, error) {
 	} else {
 		for _, target := range options.Targets {
 			switch target {
-			case "droid", "droidcore", "otapackage", "updatepackage":
+			case "droid", "droidcore", "otapackage", "updatepackage", "bacon":
 				options.FullBuild = true
 			}
 		}
@@ -526,7 +526,7 @@ func ParseOptions(args []string) (Options, error) {
 		expectedPackageTargets = 2
 	}
 	if options.PackageMode != "" && len(options.Targets) != expectedPackageTargets {
-		return Options{}, fmt.Errorf("uwu and uwu-f cannot be combined with other build targets")
+		return Options{}, fmt.Errorf("release and release-fastboot cannot be combined with other build targets")
 	}
 	if options.Dev && options.DevAutoSet && options.DevAuto {
 		return Options{}, fmt.Errorf("--refresh-r8 and --auto-r8 cannot be used together")

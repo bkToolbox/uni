@@ -68,7 +68,7 @@ func removeLogPaths(paths []string) (logCleanup, error) {
 }
 
 func pruneDebugReports(outDir string, keep int) (logCleanup, error) {
-	return pruneLogs(outDir, "uwuCli-debug-report_*.log", keep)
+	return pruneLogs(outDir, "uni-debug-report_*.log", keep)
 }
 
 func pruneOutputLogs(outDir string, keep int) (logCleanup, error) {
@@ -92,8 +92,7 @@ func pruneLogs(outDir, pattern string, keep int) (logCleanup, error) {
 
 func cleanBuildLogs(outDir string) (logCleanup, error) {
 	patterns := []string{
-		"uwuCli-debug-report_*.log",
-		"uwuCli-output_*.log",
+		"uni-debug-report_*.log",
 		"uni-output_*.log",
 		"verbose.log*",
 		"error.log*",

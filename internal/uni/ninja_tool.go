@@ -284,9 +284,9 @@ func ensureAssumeExistingNinja(top, outDir string) (string, error) {
 		}
 		return "", fmt.Errorf("custom Ninja source is unavailable: %w", err)
 	}
-	buildDir := filepath.Join(outDir, "uwuCLI", "ninja-assume-existing")
+	buildDir := filepath.Join(outDir, "uni", "ninja-assume-existing")
 	builtBinary := filepath.Join(buildDir, "ninja")
-	binaryPath := filepath.Join(outDir, "uwuCLI", "bin", "ninja-assume-existing")
+	binaryPath := filepath.Join(outDir, "uni", "bin", "ninja-assume-existing")
 	rebuild, err := ninjaToolSourceNewer(sourceDir, binaryPath)
 	if err != nil {
 		return "", err

@@ -81,7 +81,7 @@ type taskAction struct {
 }
 
 func historyPath(top, product string) string {
-	return filepath.Join(top, ".repo", "uwuCLI", "history", product+".json")
+	return filepath.Join(top, ".repo", "uni", "history", product+".json")
 }
 
 func newBuildHistory(product, sourceFingerprint, toolchainFingerprint string) buildHistory {

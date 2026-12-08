@@ -67,7 +67,7 @@ func readLoadSnapshot() (loadSnapshot, error) {
 
 func newDebugReport(outDir, product string, args []string) (*debugReport, error) {
 	started := time.Now()
-	path := filepath.Join(outDir, "uwuCli-debug-report_"+started.Format("20060102-150405.000000000")+".log")
+	path := filepath.Join(outDir, "uni-debug-report_"+started.Format("20060102-150405.000000000")+".log")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 	if err != nil {
 		return nil, err
