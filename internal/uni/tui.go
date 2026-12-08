@@ -1040,9 +1040,7 @@ func (t *compactTUI) sidebarLinesLocked(width, height int) []string {
 		case compactTaskRunning:
 			spin := t.styled(ansiBrightWhite, spinnerFrames[t.spinnerIdx%len(spinnerFrames)])
 			inner = spin + " " + t.styled(ansiBold, task.label)
-			if task.total > 0 {
-				right = t.styled(ansiBold+progressPercentColor(task.percent), fmt.Sprintf("%d%%", task.percent))
-			} else if !task.started.IsZero() {
+			if !task.started.IsZero() {
 				right = t.styled(ansiBrightBlue, compactDuration(time.Since(task.started)))
 			} else {
 				right = t.styled(ansiBrightBlue, t.messages.running)
