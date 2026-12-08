@@ -18,6 +18,7 @@ type MemorySnapshot struct {
 	Available   int64
 	SwapTotal   int64
 	SwapFree    int64
+	SwapCached  int64
 	SwapInPage  uint64
 	SwapOutPage uint64
 	MajorFaults uint64
@@ -102,39 +103,16 @@ func AnalysisMemoryLimit(total, available int64) int64 {
 }
 
 func ReadMemorySnapshot() (MemorySnapshot, error) {
-	data, err := os.ReadFile("/proc/meminfo")
+	info, err := readMemInfo()
 	if err != nil {
 		return MemorySnapshot{}, err
 	}
-	var snapshot MemorySnapshot
-	for line := range strings.SplitSeq(string(data), "\n") {
-		var name, raw string
-		for field := range strings.FieldsSeq(line) {
-			if name == "" {
-				name = field
-			} else {
-				raw = field
-				break
-			}
-		}
-		switch name {
-		case "MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:":
-			value, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil {
-				continue
-			}
-			value *= 1024
-			switch name {
-			case "MemTotal:":
-				snapshot.Total = value
-			case "MemAvailable:":
-				snapshot.Available = value
-			case "SwapTotal:":
-				snapshot.SwapTotal = value
-			case "SwapFree:":
-				snapshot.SwapFree = value
-			}
-		}
+	snapshot := MemorySnapshot{
+		Total:      info.Total,
+		Available:  info.Available,
+		SwapTotal:  info.SwapTotal,
+		SwapFree:   info.SwapFree,
+		SwapCached: info.SwapCached,
 	}
 	file, err := os.Open("/proc/vmstat")
 	if err != nil {

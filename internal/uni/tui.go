@@ -401,10 +401,13 @@ type compactTUI struct {
 	load             loadSnapshot
 	memoryTotal      int64
 	memoryAvailable  int64
+	memoryUsed       int64
 	swapTotal        int64
 	swapFree         int64
+	swapUsed         int64
 	diskAvailable    int64
 	diskAvailableSet bool
+	hasSystemSampler bool
 
 	clangCXX int
 	clangC   int
@@ -446,11 +449,13 @@ func newCompactTUIWithOptions(input, terminal *os.File, options Options) *compac
 		{key: "Graph", label: msgs.taskLabels["Graph"], logs: newCompactRing(compactTUIRingCapacity)},
 		{key: "Main", label: msgs.taskLabels["Main"], logs: newCompactRing(compactTUIRingCapacity)},
 	}
-	if snap, err := ReadMemorySnapshot(); err == nil {
-		tui.memoryTotal = snap.Total
-		tui.memoryAvailable = snap.Available
-		tui.swapTotal = snap.SwapTotal
-		tui.swapFree = snap.SwapFree
+	if info, err := readMemInfo(); err == nil {
+		tui.memoryTotal = info.Total
+		tui.memoryAvailable = info.Available
+		tui.memoryUsed = info.Used
+		tui.swapTotal = info.SwapTotal
+		tui.swapFree = info.SwapFree
+		tui.swapUsed = info.SwapUsed
 	}
 	return tui
 }
@@ -652,31 +657,56 @@ func (t *compactTUI) setBackendLabel(label string) {
 	}
 }
 
+func (t *compactTUI) updateSystemMetrics(m SystemMetrics) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if m.CPUSampled && m.CPUPercent >= 0 {
+		t.cpuPercent = m.CPUPercent
+		t.cpuSampled = true
+	}
+	if m.LoadOK && m.Load.one != "" {
+		t.load = m.Load
+	}
+	if m.MemoryOK {
+		t.memoryTotal = m.MemoryTotal
+		t.memoryAvailable = m.MemoryAvailable
+		t.memoryUsed = m.MemoryUsed
+		t.swapTotal = m.SwapTotal
+		t.swapFree = m.SwapFree
+		t.swapUsed = m.SwapUsed
+	}
+	if m.DiskAvailableSet {
+		t.diskAvailable = m.DiskAvailable
+		t.diskAvailableSet = true
+	}
+	t.dirty = true
+}
+
 func (t *compactTUI) updateTelemetry(sample TelemetrySample) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if sample.CPUSampled && sample.CPUPercent >= 0 {
-		t.cpuPercent = sample.CPUPercent
-		t.cpuSampled = true
-	}
-	if sample.Load.one != "" {
-		t.load = sample.Load
-	}
-	if sample.MemoryTotal > 0 {
-		t.memoryTotal = sample.MemoryTotal
-	}
-	if sample.MemoryAvailable >= 0 && (sample.MemoryAvailable > 0 || sample.MemoryTotal > 0) {
-		t.memoryAvailable = sample.MemoryAvailable
-	}
-	if sample.SwapTotal > 0 {
-		t.swapTotal = sample.SwapTotal
-	}
-	if sample.SwapFree >= 0 && (sample.SwapFree > 0 || sample.SwapTotal > 0) {
-		t.swapFree = sample.SwapFree
-	}
-	if sample.DiskAvailable > 0 {
-		t.diskAvailable = sample.DiskAvailable
-		t.diskAvailableSet = true
+	if !t.hasSystemSampler {
+		if sample.CPUSampled && sample.CPUPercent >= 0 {
+			t.cpuPercent = sample.CPUPercent
+			t.cpuSampled = true
+		}
+		if sample.Load.one != "" {
+			t.load = sample.Load
+		}
+		if sample.MemoryTotal > 0 {
+			t.memoryTotal = sample.MemoryTotal
+			t.memoryAvailable = sample.MemoryAvailable
+			t.memoryUsed = max(sample.MemoryTotal-sample.MemoryAvailable, 0)
+		}
+		if sample.SwapTotal > 0 {
+			t.swapTotal = sample.SwapTotal
+			t.swapFree = sample.SwapFree
+			t.swapUsed = max(sample.SwapTotal-sample.SwapFree, 0)
+		}
+		if sample.DiskAvailable > 0 {
+			t.diskAvailable = sample.DiskAvailable
+			t.diskAvailableSet = true
+		}
 	}
 	t.clangCXX = sample.ClangCXX
 	t.clangC = sample.ClangC
@@ -830,10 +860,14 @@ func compactDuration(d time.Duration) string {
 
 func compactMemory(bytes int64) string {
 	if bytes <= 0 {
-		return "0G"
+		return "0M"
 	}
+	const tib = 1024.0 * 1024.0 * 1024.0 * 1024.0
 	const gib = 1024.0 * 1024.0 * 1024.0
 	const mib = 1024.0 * 1024.0
+	if bytes >= 1024*1024*1024*1024 {
+		return fmt.Sprintf("%.1fT", float64(bytes)/tib)
+	}
 	if bytes >= 1024*1024*1024 {
 		return fmt.Sprintf("%.1fG", float64(bytes)/gib)
 	}
@@ -1065,18 +1099,18 @@ func (t *compactTUI) sidebarLinesLocked(width, height int) []string {
 		cpuColor = usageHeatColor(t.cpuPercent / 100.0)
 	}
 
-	ramVal := compactMemory(t.memoryAvailable)
-	ramColor := usageHeatColor(0)
+	ramVal := "—"
+	ramColor := ansiDim
 	if t.memoryTotal > 0 {
-		used := max(t.memoryTotal-t.memoryAvailable, 0)
+		used := min(max(t.memoryUsed, 0), t.memoryTotal)
 		ramVal = fmt.Sprintf("%s/%s", compactMemory(used), compactMemory(t.memoryTotal))
 		ramColor = usageHeatColor(float64(used) / float64(t.memoryTotal))
 	}
 
-	swapVal := compactMemory(t.swapFree)
-	swapColor := usageHeatColor(0)
+	swapVal := "—"
+	swapColor := ansiDim
 	if t.swapTotal > 0 {
-		used := max(t.swapTotal-t.swapFree, 0)
+		used := min(max(t.swapUsed, 0), t.swapTotal)
 		swapVal = fmt.Sprintf("%s/%s", compactMemory(used), compactMemory(t.swapTotal))
 		swapColor = usageHeatColor(float64(used) / float64(t.swapTotal))
 	}
@@ -2144,13 +2178,7 @@ func RunWithCompactTUI(ctx context.Context, options Options) (runErr error) {
 
 	originalStdout, originalStderr := os.Stdout, os.Stderr
 	tui := newCompactTUIWithOptions(os.Stdin, originalStdout, options)
-	if diskAvailable, err := readDiskAvailable(outDir); err == nil {
-		tui.diskAvailable = diskAvailable
-		tui.diskAvailableSet = true
-	}
-	if load, err := readLoadSnapshot(); err == nil {
-		tui.load = load
-	}
+	tui.hasSystemSampler = true
 	terminal, restoreProcessOutput, redirectErr := redirectCompactProcessOutput(writer)
 	if redirectErr != nil {
 		reader.Close()
@@ -2162,6 +2190,7 @@ func RunWithCompactTUI(ctx context.Context, options Options) (runErr error) {
 		return Run(ctx, options)
 	}
 	tui.terminal = terminal
+	sampler := startSystemSampler(outDir, tui.updateSystemMetrics)
 	statusServer, statusErr := startActionStatusServer(tui)
 	if statusErr == nil {
 		tui.statusSocket = statusServer.socketPath()
@@ -2177,6 +2206,7 @@ func RunWithCompactTUI(ctx context.Context, options Options) (runErr error) {
 	tui.start()
 
 	defer func() {
+		sampler.close()
 		statusServer.close()
 		_ = restoreProcessOutput()
 		os.Stdout, os.Stderr = originalStdout, originalStderr

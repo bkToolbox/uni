@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -23,11 +22,7 @@ const (
 	telemetryLiveTaskInterval = time.Second
 )
 
-type cpuCounters struct {
-	total  uint64
-	idle   uint64
-	iowait uint64
-}
+type cpuCounters = cpuStat
 
 type telemetryPoint struct {
 	at         time.Time
@@ -118,11 +113,9 @@ type memoryMonitor struct {
 	once sync.Once
 	mu   sync.Mutex
 
-	previous        telemetryPoint
-	havePrevious    bool
-	livePrevCPU     cpuCounters
-	haveLivePrevCPU bool
-	minimum         int64
+	previous       telemetryPoint
+	havePrevious   bool
+	minimum        int64
 	minimumSwap    int64
 	baseSwapIn     uint64
 	baseSwapOut    uint64
@@ -245,52 +238,11 @@ func readPSI(path string) (memoryPSI, error) {
 }
 
 func readCPUCounters() (cpuCounters, error) {
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return cpuCounters{}, err
-	}
-	line, _, _ := strings.Cut(string(data), "\n")
-	var total, idle, iowait uint64
-	var parseErr error
-	count := 0
-	for field := range strings.FieldsSeq(line) {
-		if count == 0 {
-			if field != "cpu" {
-				return cpuCounters{}, fmt.Errorf("invalid /proc/stat cpu line")
-			}
-		} else {
-			value, err := strconv.ParseUint(field, 10, 64)
-			if err != nil && parseErr == nil {
-				parseErr = err
-			}
-			// guest and guest_nice are already included in user and nice.
-			if count <= 8 {
-				total += value
-			}
-			if count == 4 {
-				idle = value
-			}
-			if count == 5 {
-				iowait = value
-			}
-		}
-		count++
-	}
-	if count < 5 {
-		return cpuCounters{}, fmt.Errorf("invalid /proc/stat cpu line")
-	}
-	if parseErr != nil {
-		return cpuCounters{}, parseErr
-	}
-	return cpuCounters{total: total, idle: idle, iowait: iowait}, nil
+	return readCPUStat()
 }
 
 func readDiskAvailable(path string) (int64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0, err
-	}
-	return int64(stat.Bavail) * int64(stat.Bsize), nil
+	return readDiskFreeBytes(path)
 }
 
 func readCPUFrequencySnapshot() (int64, int64, int64) {
@@ -521,20 +473,6 @@ func counterDelta(current, previous uint64) uint64 {
 	return current - previous
 }
 
-func cpuUtilization(current, previous cpuCounters) (cpuPercent, ioWaitPercent float64, ok bool) {
-	totalDelta := counterDelta(current.total, previous.total)
-	if totalDelta == 0 {
-		return 0, 0, false
-	}
-	idleDelta := counterDelta(current.idle, previous.idle)
-	ioWaitDelta := counterDelta(current.iowait, previous.iowait)
-	if idleDelta+ioWaitDelta > totalDelta {
-		return 0, 0, false
-	}
-	busy := totalDelta - idleDelta - ioWaitDelta
-	return 100 * float64(busy) / float64(totalDelta), 100 * float64(ioWaitDelta) / float64(totalDelta), true
-}
-
 func (monitor *memoryMonitor) record(forceReport bool) {
 	monitor.mu.Lock()
 	shouldReport := monitor.sink != nil && (forceReport || monitor.lastReported.IsZero() || time.Since(monitor.lastReported) >= telemetryReportInterval)
@@ -582,7 +520,7 @@ func (monitor *memoryMonitor) record(forceReport bool) {
 					float64(counterDelta(point.memory.SwapOutPage, monitor.previous.memory.SwapOutPage))*pageSize/seconds)
 			}
 			if point.cpuOK && monitor.previous.cpuOK {
-				if cpuPct, ioPct, ok := cpuUtilization(point.cpu, monitor.previous.cpu); ok {
+				if cpuPct, ioPct, ok := calcCPUUsage(point.cpu, monitor.previous.cpu); ok {
 					cpuPercent = cpuPct
 					ioWaitPercent = ioPct
 					cpuSampled = true
@@ -592,10 +530,6 @@ func (monitor *memoryMonitor) record(forceReport bool) {
 				}
 			}
 		}
-	}
-	if point.cpuOK && !monitor.haveLivePrevCPU {
-		monitor.livePrevCPU = point.cpu
-		monitor.haveLivePrevCPU = true
 	}
 	counts := make(map[string]int)
 	var trackedRSS int64
@@ -672,39 +606,13 @@ func (monitor *memoryMonitor) updateLiveTasks() {
 		counts[taskType]++
 	}
 	clangCount := counts["clang"] + counts["clang-c"] + counts["clang-cxx"]
-	sample := TelemetrySample{
+	monitor.liveSink(TelemetrySample{
 		Timestamp: time.Now(),
 		RootPID:   monitor.root.PID,
 		R8:        counts["r8"], Linker: counts["linker"], Javac: counts["javac"],
 		Kotlinc: counts["kotlinc"], Rustc: counts["rustc"], Clang: clangCount,
 		ClangC: counts["clang-c"], ClangCXX: counts["clang-cxx"],
-	}
-	if cpu, err := readCPUCounters(); err == nil {
-		monitor.mu.Lock()
-		if monitor.haveLivePrevCPU {
-			if cpuPct, ioPct, ok := cpuUtilization(cpu, monitor.livePrevCPU); ok {
-				sample.CPUPercent = cpuPct
-				sample.CPUSampled = true
-				sample.IOWaitPercent = ioPct
-			}
-		}
-		monitor.livePrevCPU = cpu
-		monitor.haveLivePrevCPU = true
-		monitor.mu.Unlock()
-	}
-	if load, err := readLoadSnapshot(); err == nil {
-		sample.Load = load
-	}
-	if mem, err := ReadMemorySnapshot(); err == nil {
-		sample.MemoryTotal = mem.Total
-		sample.MemoryAvailable = mem.Available
-		sample.SwapTotal = mem.SwapTotal
-		sample.SwapFree = mem.SwapFree
-	}
-	if diskFree, err := readDiskAvailable(monitor.outDir); err == nil {
-		sample.DiskAvailable = diskFree
-	}
-	monitor.liveSink(sample)
+	})
 }
 
 func (monitor *memoryMonitor) finish() SegmentSample {
