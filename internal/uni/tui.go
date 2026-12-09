@@ -28,7 +28,7 @@ const (
 	compactTUIRingCapacity    = 4000
 	compactTUICaptureTimeout  = 5 * time.Second
 	compactTUIRefreshInterval = 85 * time.Millisecond
-	compactSpinnerStepTicks   = 2 // 170ms per frame (~5.9 fps), matching CLI spinner cadence
+	compactSpinnerStepTicks   = 1 // 85ms per frame (~11.8 fps), smooth 10-frame braille cadence
 	compactMinSplitWidth      = 72
 	compactSidebarMinWidth    = 26
 	compactSidebarMaxWidth    = 34
@@ -154,7 +154,7 @@ func usageHeatColor(ratio float64) string {
 }
 
 var (
-	spinnerFrames      = []string{"|", "/", "-", `\`}
+	spinnerFrames      = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 	ansiEscapePattern  = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 	soongProgressRegex = regexp.MustCompile(`^\[\s*(\d+)%\s+(\d+)/(\d+)(?:\s+([^\]]+?)\s+remaining)?\]\s*(.*)$`)
 )
