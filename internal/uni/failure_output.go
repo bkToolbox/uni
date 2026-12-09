@@ -139,6 +139,9 @@ func extractFailureOutput(r io.Reader) ([]byte, error) {
 			copy(lineCopy, raw)
 			plain := failurePlainLine(lineCopy)
 			trimmed := strings.TrimSpace(plain)
+			if strings.HasPrefix(trimmed, "#### failed to build some targets") {
+				continue
+			}
 
 			tailLines = append(tailLines, lineCopy)
 			if len(tailLines) > failureFallbackTailLines {
@@ -269,16 +272,18 @@ func writeCompactFailureOutput(w io.Writer, logPath string) error {
 	if err != nil || len(content) == 0 {
 		return err
 	}
+	content = bytes.TrimRight(content, "\r\n")
+	if len(content) == 0 {
+		return nil
+	}
 	if _, err := w.Write([]byte("\n")); err != nil {
 		return err
 	}
 	if _, err := w.Write(content); err != nil {
 		return err
 	}
-	if content[len(content)-1] != '\n' {
-		if _, err := w.Write([]byte("\n")); err != nil {
-			return err
-		}
+	if _, err := w.Write([]byte("\n")); err != nil {
+		return err
 	}
 	if bytes.IndexByte(content, 0x1b) >= 0 {
 		_, _ = w.Write([]byte(ansiReset))

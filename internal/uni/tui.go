@@ -416,6 +416,8 @@ type compactTUI struct {
 	rustc    int
 	r8       int
 
+	completion *buildCompletion
+
 	interrupt func()
 	stopCh    chan struct{}
 	doneCh    chan struct{}
@@ -2006,6 +2008,29 @@ func (t *compactTUI) scrollHistory(delta int) {
 	t.render(true)
 }
 
+func (t *compactTUI) setCompletion(c buildCompletion) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cp := c
+	if len(c.lines) > 0 {
+		cp.lines = append([]string(nil), c.lines...)
+	}
+	t.completion = &cp
+}
+
+func (t *compactTUI) completionInfo() *buildCompletion {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.completion == nil {
+		return nil
+	}
+	cp := *t.completion
+	if len(t.completion.lines) > 0 {
+		cp.lines = append([]string(nil), t.completion.lines...)
+	}
+	return &cp
+}
+
 func (t *compactTUI) summaryLines() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -2230,6 +2255,20 @@ func RunWithCompactTUI(ctx context.Context, options Options) (runErr error) {
 		}
 		if captureErr != nil {
 			fmt.Fprintf(originalStderr, tui.messages.logWarning, captureErr)
+		}
+		if completion := tui.completionInfo(); completion != nil {
+			target := originalStdout
+			if completion.failed {
+				target = originalStderr
+			}
+			for _, line := range completion.lines {
+				fmt.Fprintln(target, line)
+			}
+			if completion.banner != "" {
+				fmt.Fprintln(target)
+				fmt.Fprintln(target, formatBuildBanner(completion.banner, completion.failed, tui.color))
+				fmt.Fprintln(target)
+			}
 		}
 	}()
 

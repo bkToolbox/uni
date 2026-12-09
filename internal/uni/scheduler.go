@@ -318,6 +318,26 @@ func formatBuildComplete(elapsed time.Duration) string {
 	return fmt.Sprintf("#### build completed successfully (%s) ####", formatBuildDuration(elapsed))
 }
 
+func formatBuildFailed(elapsed time.Duration) string {
+	return fmt.Sprintf("#### failed to build some targets (%s) ####", formatBuildDuration(elapsed))
+}
+
+type buildCompletion struct {
+	failed bool
+	lines  []string
+	banner string
+}
+
+func formatBuildBanner(banner string, failed bool, color bool) string {
+	if !color {
+		return banner
+	}
+	if failed {
+		return "\033[0;31m" + banner + "\033[0m"
+	}
+	return "\033[0;32m" + banner + "\033[0m"
+}
+
 func formatBuildSummary(summary buildSummary) string {
 	return fmt.Sprintf("uni: phases=%d, min available=%s, swap-out=%s",
 		summary.phases, formatBytes(summary.minimumAvailable), formatBytes(int64(summary.swapOutBytes)))
@@ -332,21 +352,59 @@ func formatBuildOutput(state State) string {
 	return "uni: output=" + state.ProductOut
 }
 
-func printBuildComplete(started time.Time, summary buildSummary, state State, packagePaths []string) {
-	fmt.Println()
-	fmt.Println(formatBuildSummary(summary))
+func printBuildComplete(ctx context.Context, started time.Time, summary buildSummary, state State, packagePaths []string, extraLines []string) {
+	lines := make([]string, 0, 2+len(packagePaths)+len(extraLines))
+	lines = append(lines, formatBuildSummary(summary))
+	lines = append(lines, extraLines...)
 	if len(packagePaths) > 0 {
 		for _, packagePath := range packagePaths {
-			fmt.Println("uni: package=" + packagePath)
+			lines = append(lines, "uni: package="+packagePath)
 		}
 	} else {
-		fmt.Println(formatBuildOutput(state))
+		lines = append(lines, formatBuildOutput(state))
 	}
-	fmt.Printf("\033[0;32m%s\033[0m\n", formatBuildComplete(time.Since(started)))
+	banner := formatBuildComplete(time.Since(started))
+
+	fmt.Println()
+	for _, line := range lines {
+		fmt.Println(line)
+	}
+	fmt.Println()
+	fmt.Println(formatBuildBanner(banner, false, compactColorEnabled(os.Environ())))
+	fmt.Println()
+
+	if tui := compactTUIFromContext(ctx); tui != nil {
+		tui.setCompletion(buildCompletion{
+			failed: false,
+			lines:  lines,
+			banner: banner,
+		})
+	}
 }
 
-func Run(ctx context.Context, options Options) error {
+func printBuildFailed(ctx context.Context, started time.Time) {
+	banner := formatBuildFailed(time.Since(started))
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, formatBuildBanner(banner, true, compactColorEnabled(os.Environ())))
+	fmt.Fprintln(os.Stderr)
+
+	if tui := compactTUIFromContext(ctx); tui != nil {
+		tui.setCompletion(buildCompletion{
+			failed: true,
+			banner: banner,
+		})
+	}
+}
+
+func Run(ctx context.Context, options Options) (retErr error) {
 	started := time.Now()
+	buildAttempted := false
+	defer func() {
+		if retErr != nil && buildAttempted {
+			printBuildFailed(ctx, started)
+		}
+	}()
 	var summary buildSummary
 	top, err := findTop()
 	if err != nil {
@@ -436,6 +494,7 @@ func Run(ctx context.Context, options Options) error {
 		fmt.Printf("uni: signing check passed: %s\n", result.SignedOTA)
 		return nil
 	}
+	buildAttempted = true
 	stepStarted := time.Now()
 	fmt.Println("uni: startup: checking for leftover build processes")
 	startupCleanup := terminateResidualBuildProcesses(outDir)
@@ -577,7 +636,7 @@ func Run(ctx context.Context, options Options) error {
 				}
 				report.event("install result=success target=%q", options.Targets[0])
 			}
-			printBuildComplete(started, summary, state, nil)
+			printBuildComplete(ctx, started, summary, state, nil, nil)
 		}
 		return err
 	}
@@ -759,6 +818,7 @@ func Run(ctx context.Context, options Options) error {
 		} else {
 			report.event("history result=updated")
 		}
+		var extraLines []string
 		if options.SignKeys != "" {
 			result, signingErr := runSigning(ctx, top, outDir, state, options)
 			if signingErr != nil {
@@ -767,8 +827,10 @@ func Run(ctx context.Context, options Options) error {
 			report.event("signing check=false source=%s target_files=%s ota=%s fastboot=%s checksum=%s", result.SourceTargetFiles, result.SignedTargetFiles, result.SignedOTA, result.SignedFastboot, result.Checksum)
 			signedOTA, signedFastboot, checksum = result.SignedOTA, result.SignedFastboot, result.Checksum
 			if options.PackageMode == "" {
-				fmt.Printf("uni: signed package=%s\n", signedOTA)
-				fmt.Printf("uni: checksum=%s\n", checksum)
+				extraLines = append(extraLines,
+					"uni: signed package="+signedOTA,
+					"uni: checksum="+checksum,
+				)
 			}
 		}
 		published, publishErr := publishReleasePackages(state, options, signedOTA, signedFastboot, checksum)
@@ -780,12 +842,12 @@ func Run(ctx context.Context, options Options) error {
 			packagePaths = append(packagePaths, packageOutput.path)
 			report.event("package mode=%s path=%s checksum=%s", options.PackageMode, packageOutput.path, packageOutput.checksum)
 			if packageOutput.checksum != "" {
-				fmt.Printf("uni: checksum=%s\n", packageOutput.checksum)
+				extraLines = append(extraLines, "uni: checksum="+packageOutput.checksum)
 			}
 		}
 		report.event("build result=success phases=%d min_mem_available=%s swap_out=%s",
 			summary.phases, formatBytes(summary.minimumAvailable), formatBytes(int64(summary.swapOutBytes)))
-		printBuildComplete(started, summary, state, packagePaths)
+		printBuildComplete(ctx, started, summary, state, packagePaths, extraLines)
 	}
 	return err
 }
